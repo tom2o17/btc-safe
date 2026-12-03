@@ -4,7 +4,8 @@
 // Talks to the device through lib/signers/trezor.ts (Trezor Connect 10 → Trezor Suite).
 
 import { useState } from "react";
-import { api, type Proposal, type Wallet } from "@/lib/api";
+import { api, type Proposal } from "@/lib/api";
+import type { KeyedWallet } from "@/lib/bitcoin";
 import type { BuiltRequest } from "@/lib/signers/trezor-tx";
 import { SignerError, type XpubResult } from "@/lib/signers/types";
 import { ErrorBox } from "./ui";
@@ -80,7 +81,7 @@ type Phase = "idle" | "identify" | "sign" | "submit";
 
 /** Signs a proposal on a Trezor and submits the signatures to the server (same validation as any upload). */
 /** `disabled` must stay true until the browser-side PSBT cross-check passes (same gate as LedgerSign). */
-export function TrezorSign({ proposal, wallet, disabled, onDone }: { proposal: Proposal; wallet: Wallet; disabled?: boolean; onDone: (p: Proposal) => void }) {
+export function TrezorSign({ proposal, wallet, disabled, onDone }: { proposal: Proposal; wallet: KeyedWallet; disabled?: boolean; onDone: (p: Proposal) => void }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [error, setError] = useState<unknown>(null);
   const [log, setLog] = useState<string | null>(null);
@@ -148,7 +149,7 @@ function DeviceExpect({ built }: { built: BuiltRequest }) {
  * Receive: show the address on the Trezor (getAddress with this wallet's multisig) and compare.
  * UNVERIFIED on a real Trezor: built against Connect 10.0.1's types and a firmware-logic mock only.
  */
-export function ShowOnTrezor({ wallet, chain, index, expected }: { wallet: Wallet; chain: 0 | 1; index: number; expected: string }) {
+export function ShowOnTrezor({ wallet, chain, index, expected }: { wallet: KeyedWallet; chain: 0 | 1; index: number; expected: string }) {
   const [phase, setPhase] = useState<"idle" | "identify" | "device">("idle");
   const [error, setError] = useState<unknown>(null);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);

@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::auth::CurrentUser;
+use crate::roles::WalletAccess;
 use crate::{views, ApiError, ApiResult, AppState};
 
 #[derive(Deserialize)]
@@ -61,7 +62,13 @@ fn chain_input_from(pred: &ProposalRow) -> ApiResult<ChainInput> {
     Ok(ChainInput { outpoint, amount, index, prev_tx: pred.spec()?.unsigned_tx })
 }
 
-pub async fn create(State(st): State<AppState>, Extension(user): Extension<CurrentUser>, Path(wid): Path<Uuid>, Json(b): Json<CreateProposal>) -> ApiResult<(StatusCode, Json<Value>)> {
+pub async fn create(
+    State(st): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Extension(access): Extension<WalletAccess>,
+    Path(wid): Path<Uuid>,
+    Json(b): Json<CreateProposal>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
     let estimates = st.chain.fee_estimates().await.ok();
     let fee_rate = match b.fee_rate_sat_vb {
         Some(x) if x.is_finite() && x > 0.0 && x <= 10_000.0 => btc_safe_chain::fee_rate_from_sat_vb(x),
@@ -265,7 +272,7 @@ pub async fn create(State(st): State<AppState>, Extension(user): Extension<Curre
     tx.commit().await?;
     drop(g);
 
-    let mut v = views::proposal(&row, &policy, &p, true, st.confirmations_final)?;
+    let mut v = views::proposal(&row, &policy, &p, Some(access.role), st.confirmations_final)?;
     for w in fee_warnings {
         warnings.push(json!(w));
     }
@@ -288,17 +295,17 @@ pub async fn list(State(st): State<AppState>, Path(wid): Path<Uuid>, Query(q): Q
     let row = store::get_wallet(&mut conn, wid).await?;
     let policy = row.policy()?;
     let rows = store::list_proposals(&mut conn, wid, active).await?;
-    let out = rows.iter().map(|p| views::proposal(&row, &policy, p, false, st.confirmations_final)).collect::<ApiResult<Vec<_>>>()?;
+    let out = rows.iter().map(|p| views::proposal(&row, &policy, p, None, st.confirmations_final)).collect::<ApiResult<Vec<_>>>()?;
     Ok(Json(json!(out)))
 }
 
-pub async fn get(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+pub async fn get(State(st): State<AppState>, Extension(access): Extension<WalletAccess>, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let mut conn = st.pool.acquire().await?;
     let p = store::get_proposal(&mut conn, id).await?;
     let row = store::get_wallet(&mut conn, p.wallet_id).await?;
     let policy = row.policy()?;
     let sigs = store::list_signatures(&mut conn, id).await?;
-    let mut v = views::proposal(&row, &policy, &p, true, st.confirmations_final)?;
+    let mut v = views::proposal(&row, &policy, &p, Some(access.role), st.confirmations_final)?;
     v["signature_log"] = json!(sigs);
     if let Some(t) = store::final_tx(&mut conn, id).await? {
         v["final_tx_hex"] = json!(serialize_hex(&t));
@@ -367,7 +374,7 @@ pub async fn add_signatures(State(st): State<AppState>, Extension(user): Extensi
     }
     let fresh = store::get_proposal(&mut tx, id).await?;
     tx.commit().await?;
-    let mut v = views::proposal(&row, &policy, &fresh, false, st.confirmations_final)?;
+    let mut v = views::proposal(&row, &policy, &fresh, None, st.confirmations_final)?;
     v["accepted"] = json!({ "new_signatures": sub.new_sigs.len(), "already_present": sub.already_present, "status": new_status });
     Ok(Json(v))
 }

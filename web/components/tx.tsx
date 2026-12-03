@@ -3,7 +3,7 @@
 import { Usd } from "@/components/price";
 import { useEffect, useMemo, useState } from "react";
 import { api, type BookEntry, type Proposal, type Wallet } from "@/lib/api";
-import { crossCheck } from "@/lib/bitcoin";
+import { crossCheckFor, keyedWallet, walletKeys } from "@/lib/bitcoin";
 import { ago, btc, chainStatus, short } from "@/lib/format";
 import { can, canDeleteProposal } from "@/lib/roles";
 import { useMe } from "./auth";
@@ -77,10 +77,12 @@ export function TxRow({
   const t = txTitle(view);
   const rec = recipients(view);
   const first = rec[0];
-  const check = useMemo(() => (full ? crossCheck(full, wallet.owners, wallet.threshold, wallet.network) : null), [full, wallet]);
+  const keys = walletKeys(wallet.owners);
+  const kw = keyedWallet(wallet);
+  const canSign = can(wallet.my_role, "sign");
+  const check = useMemo(() => (full ? crossCheckFor(full, wallet, canSign) : null), [full, wallet, canSign]);
   const active = ["pending", "signing", "ready"].includes(view.status);
   const me = useMe();
-  const canSign = can(wallet.my_role, "sign");
   const canExecute = can(wallet.my_role, "execute");
   const canDelete = canDeleteProposal(wallet.my_role, view.created_by, me?.email);
 
@@ -156,7 +158,13 @@ export function TxRow({
                   </ul>
                 </div>
               ) : null}
-              {check?.ok ? <div className="alert ok small">✓ Decoded in this browser: inputs, outputs, fee and txid match the server; change re-derived from the owners&apos; xpubs.</div> : null}
+              {check?.ok && keys ? <div className="alert ok small">✓ Decoded in this browser: inputs, outputs, fee and txid match the server; change re-derived from the owners&apos; xpubs.</div> : null}
+              {check?.ok && !keys && !canSign ? (
+                <div className="alert warn small" data-testid="check-no-keys">
+                  Decoded in this browser: inputs, outputs, fee and txid match the server. Your viewer role doesn&apos;t receive the owners&apos; xpubs, so this
+                  browser can&apos;t confirm that the change output goes back to this account.
+                </div>
+              ) : null}
               <div className="kv">
                 {view.outputs.map((o) => (
                   <FragmentRow key={o.vout}>
@@ -319,10 +327,10 @@ export function TxRow({
           <AnimatedQr psbtB64={full.psbt} size={280} />
         </Modal>
       ) : null}
-      {modal === "ledger" && full ? (
+      {modal === "ledger" && full && kw ? (
         <Modal title={`Sign #${p.id} with Ledger`} onClose={() => setModal(null)}>
           <LedgerSign
-            wallet={wallet}
+            wallet={kw}
             proposal={full}
             disabled={!check?.ok}
             onDone={(np) => {
@@ -343,11 +351,11 @@ export function TxRow({
           />
         </Modal>
       ) : null}
-      {modal === "trezor" && full ? (
+      {modal === "trezor" && full && kw ? (
         <Modal title={`Sign #${p.id} with Trezor`} onClose={() => setModal(null)}>
           <TrezorSign
             proposal={full}
-            wallet={wallet}
+            wallet={kw}
             disabled={!check?.ok}
             onDone={(np) => {
               setFull(np);

@@ -6,7 +6,7 @@ import { ShowOnTrezor } from "@/components/trezor";
 import { CopyButton, ErrorBox, Qr } from "@/components/ui";
 import { useWallet } from "@/components/wallet-context";
 import { api, type AddressInfo } from "@/lib/api";
-import { deriveAddress, networkFor } from "@/lib/bitcoin";
+import { deriveAddress, keyedWallet, networkFor } from "@/lib/bitcoin";
 import { can } from "@/lib/roles";
 
 export default function Receive() {
@@ -17,14 +17,16 @@ export default function Receive() {
   const [saved, setSaved] = useState(false);
 
   // The server derives addresses, so a compromised server could show its own. Re-derive here.
+  // Viewers get no xpubs, so for them there is nothing to re-derive from (kw null).
+  const kw = useMemo(() => keyedWallet(wallet), [wallet]);
   const browser = useMemo(() => {
-    if (!receive) return null;
+    if (!receive || !kw) return null;
     try {
-      return deriveAddress(wallet.owners, wallet.threshold, 0, receive.index, networkFor(wallet.network));
+      return deriveAddress(kw.owners, kw.threshold, 0, receive.index, networkFor(kw.network));
     } catch {
       return null;
     }
-  }, [receive, wallet]);
+  }, [receive, kw]);
   const match = receive && browser === receive.address;
 
   async function fresh() {
@@ -75,7 +77,12 @@ export default function Receive() {
               </>
             ) : null}
           </div>
-          {match ? (
+          {!kw ? (
+            <div className="alert warn small" data-testid="receive-unverified">
+              Your viewer role doesn&apos;t receive the owners&apos; xpubs, so this browser can&apos;t re-derive this address. Verify it on a signing device, or
+              ask a proposer or admin, before anyone sends to it.
+            </div>
+          ) : match ? (
             <div className="alert ok small">✓ This browser derived the same address from the owners&apos; xpubs.</div>
           ) : (
             <div className="alert err">✗ This browser derives {browser ?? "nothing"} for {receive.path}. Don&apos;t use this address.</div>
@@ -91,8 +98,8 @@ export default function Receive() {
             <div className="small">Device menu paths are not yet checked against current firmware.</div>
           </div>
           <div className="row">
-            {match ? <ShowOnLedger wallet={wallet} chain={0} index={receive.index} expected={receive.address} /> : null}
-            {match ? <ShowOnTrezor wallet={wallet} chain={0} index={receive.index} expected={receive.address} /> : null}
+            {match && kw ? <ShowOnLedger wallet={kw} chain={0} index={receive.index} expected={receive.address} /> : null}
+            {match && kw ? <ShowOnTrezor wallet={kw} chain={0} index={receive.index} expected={receive.address} /> : null}
           </div>
         </div>
         <div className="qrbox" style={{ alignSelf: "start" }}>

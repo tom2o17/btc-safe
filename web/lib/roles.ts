@@ -13,6 +13,7 @@ export type Action =
   | "ledger" // register / forget Ledger wallet policies
   | "settings" // ordering mode etc.
   | "members" // share, change roles, remove
+  | "backup" // download the BSMS / descriptor backup (GET /backup)
   | "delete_wallet";
 
 const RANK: Record<Role, number> = { viewer: 0, proposer: 1, admin: 2 };
@@ -25,6 +26,7 @@ const NEEDS: Record<Action, Role> = {
   ledger: "proposer",
   settings: "admin",
   members: "admin",
+  backup: "admin",
   delete_wallet: "admin",
 };
 

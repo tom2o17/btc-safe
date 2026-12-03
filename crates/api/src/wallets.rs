@@ -79,7 +79,7 @@ async fn store_new_wallet(st: &AppState, user: &CurrentUser, name: &str, policy:
     store::audit(&mut tx, Some(id), actor, "wallet_created", extra).await?;
     let row = store::get_wallet(&mut tx, id).await?;
     tx.commit().await?;
-    let mut v = views::wallet(&row, policy, None, 0, None)?;
+    let mut v = views::wallet(&row, policy, None, 0, None, Role::Admin)?;
     v["my_role"] = json!(Role::Admin.as_str());
     v["first_addresses"] = json!(views::first_addresses(policy, 3)?);
     v["backup"] = json!({
@@ -148,7 +148,7 @@ pub async fn summary(State(st): State<AppState>, Extension(access): Extension<Wa
     let lw = st.cache.get(&st.pool, id).await?;
     let g = btc_safe_watcher::lock_loaded(&lw).await?;
     let bal = g.wallet.balance(&reserved);
-    let mut v = views::wallet(&row, &policy, Some(&bal), queue, Some(g.wallet.tip_height()))?;
+    let mut v = views::wallet(&row, &policy, Some(&bal), queue, Some(g.wallet.tip_height()), access.role)?;
     v["confirmations_final"] = json!(st.confirmations_final);
     v["my_role"] = json!(access.role.as_str());
     Ok(Json(v))
@@ -195,6 +195,7 @@ pub async fn delete(State(st): State<AppState>, Extension(user): Extension<Curre
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Admin only (`roles::required`): the descriptor is the wallet's key material.
 pub async fn backup(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
     let mut conn = st.pool.acquire().await?;
     let row = store::get_wallet(&mut conn, id).await?;
@@ -328,7 +329,7 @@ pub async fn history(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiRes
     let mut done = vec![];
     for p in store::list_proposals(&mut conn, id, false).await? {
         ours.insert(p.unsigned_txid.clone(), p.id);
-        done.push(views::proposal(&row, &policy, &p, false, st.confirmations_final)?);
+        done.push(views::proposal(&row, &policy, &p, None, st.confirmations_final)?);
     }
     for p in store::list_proposals(&mut conn, id, true).await? {
         ours.insert(p.unsigned_txid.clone(), p.id);
