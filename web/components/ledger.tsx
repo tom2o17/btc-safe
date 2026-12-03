@@ -4,7 +4,8 @@
 // address (receive). All device state goes through <DeviceStatus>.
 
 import { useEffect, useState } from "react";
-import { api, type Proposal, type Wallet } from "@/lib/api";
+import { api, type Proposal } from "@/lib/api";
+import type { KeyedWallet } from "@/lib/bitcoin";
 import { can } from "@/lib/roles";
 import {
   LedgerError,
@@ -106,7 +107,7 @@ export function LedgerOwnerButton({ network, onKey }: { network: string; onKey: 
 }
 
 /** Settings: which owners have this wallet registered on their Ledger, and a register button. */
-export function LedgerRegistrations({ wallet }: { wallet: Wallet }) {
+export function LedgerRegistrations({ wallet }: { wallet: KeyedWallet }) {
   const [info, setInfo] = useState<LedgerInfo | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const canRegister = can(wallet.my_role, "ledger");
@@ -193,7 +194,7 @@ export function LedgerSign({
   disabled,
   onDone,
 }: {
-  wallet: Wallet;
+  wallet: KeyedWallet;
   proposal: Pick<Proposal, "id" | "psbt">;
   disabled?: boolean;
   onDone: (p: Proposal) => void;
@@ -248,7 +249,7 @@ export function LedgerSign({
 }
 
 /** Receive: show the address on the Ledger and compare with what this page shows. */
-export function ShowOnLedger({ wallet, chain, index, expected }: { wallet: Wallet; chain: 0 | 1; index: number; expected: string }) {
+export function ShowOnLedger({ wallet, chain, index, expected }: { wallet: KeyedWallet; chain: 0 | 1; index: number; expected: string }) {
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   async function go() {
     setPhase({ kind: "busy", text: "Connecting to Ledger…" });

@@ -170,6 +170,11 @@ proposals, labels, address book, Ledger registrations), **admin** (+ settings, d
 proposal, delete the wallet, manage members and roles). Creators are admins; members from
 before roles existed became admins.
 
+Viewers get no key material: no cosigner xpubs, no descriptors, no Ledger policy, and PSBTs
+without their BIP-174 global xpubs. Proposers get the xpubs and descriptor because signing and
+the browser's change re-derivation need them. Only admins get the BSMS export (`/backup`). See
+[SECURITY.md](SECURITY.md#xpubs-and-descriptors-are-secrets) for why.
+
 ## Frontend
 
 ```sh
@@ -257,8 +262,9 @@ POST   /wallets                             {name, network, threshold, owners[{n
 POST   /wallets/import                      {name?, network, data: descriptor | BSMS | Caravan/Sparrow JSON}
 GET    /wallets                             the caller's wallets
 GET    /wallets/{id}                        summary: balance (incl. reserved), policy, owners, descriptors, tip
+                                            (viewers: no xpubs, descriptor null, keys_visible false)
 PATCH  /wallets/{id}                        {ordering_mode: parallel|strict} (empty queue only)
-GET    /wallets/{id}/backup                 descriptor + BSMS + first addresses
+GET    /wallets/{id}/backup                 BSMS export: descriptor + BSMS + first addresses (admin only)
 GET    /wallets/{id}/addresses?kind=receive&next=true
 POST   /wallets/{id}/addresses/{idx}/label  {label, kind?}
 GET    /wallets/{id}/utxos                  coins with reserved_by / labels
@@ -268,12 +274,13 @@ POST   /wallets/{id}/sync                   sync + reconcile now (the watcher do
 POST   /wallets/{id}/proposals              {outputs[], fee_rate_sat_vb?, utxos?, manual_only?, rbf?, send_max?,
                                              replaces?, replace_mode?: rebuild|bump|cancel, fee_override?}
 GET    /wallets/{id}/proposals?status=queue|history
-GET    /proposals/{id}                      PSBT (base64), decoded summary, confirmations by owner, signature log
+GET    /proposals/{id}                      PSBT (base64; viewers get it without global xpubs), decoded summary,
+                                            confirmations by owner, signature log
 POST   /proposals/{id}/signatures           {psbt}  (fully validated; nothing stored on any defect)
 POST   /proposals/{id}/execute[?fee_override=true]
 DELETE /proposals/{id}                      soft delete (warns that given signatures stay valid)
 GET/POST /wallets/{id}/address-book, DELETE /wallets/{id}/address-book/{entry}
-GET    /wallets/{id}/ledger                 Ledger wallet policy + stored registrations (HMACs)
+GET    /wallets/{id}/ledger                 Ledger wallet policy + stored registrations (HMACs); proposer+
 PUT    /wallets/{id}/ledger/owners/{owner}  {policy, policy_id, hmac}: policy must be exactly GET's
 DELETE /wallets/{id}/ledger/owners/{owner}  forget a registration
 POST   /dev/fund | /dev/mine | /dev/inject | /dev/reorg  CHAIN=memory only

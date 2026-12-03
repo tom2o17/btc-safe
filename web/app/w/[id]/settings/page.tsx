@@ -8,7 +8,7 @@ import { useWallet } from "@/components/wallet-context";
 import { Members } from "@/components/members";
 import { AppearanceCard } from "@/components/theme";
 import { api, type Backup, type Health } from "@/lib/api";
-import { buildDescriptor, deriveAddress, networkFor } from "@/lib/bitcoin";
+import { buildDescriptor, deriveAddress, keyedWallet, networkFor, walletKeys } from "@/lib/bitcoin";
 import { download, short } from "@/lib/format";
 import { can } from "@/lib/roles";
 
@@ -19,10 +19,13 @@ export default function Settings() {
   const [error, setError] = useState<unknown>(null);
   const [addr0, setAddr0] = useState<string | null>(null);
 
+  const kw = keyedWallet(wallet);
+
   useEffect(() => {
     fetch("/api/health").then((r) => r.json()).then(setHealth, () => undefined);
+    const k = keyedWallet(wallet);
     try {
-      setAddr0(deriveAddress(wallet.owners, wallet.threshold, 0, 0, networkFor(wallet.network)));
+      setAddr0(k ? deriveAddress(k.owners, k.threshold, 0, 0, networkFor(k.network)) : null);
     } catch {
       setAddr0(null);
     }
@@ -48,6 +51,7 @@ export default function Settings() {
   }
 
   const sorted = [...wallet.owners].sort((a, b) => a.position - b.position);
+  const desc = wallet.descriptor;
 
   return (
     <div style={{ maxWidth: 980 }}>
@@ -93,7 +97,13 @@ export default function Settings() {
                     <td className="mono small">{o.fingerprint}</td>
                     <td className="mono small">{o.path}</td>
                     <td className="mono small">
-                      {short(o.xpub, 10, 6)} <CopyButton text={o.xpub} />
+                      {o.xpub ? (
+                        <>
+                          {short(o.xpub, 10, 6)} <CopyButton text={o.xpub} />
+                        </>
+                      ) : (
+                        <span className="muted">hidden</span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -101,38 +111,60 @@ export default function Settings() {
             </table>
             <p className="small muted" style={{ marginTop: 12 }}>
               Bitcoin multisig keys are fixed in the address script. Changing owners or the threshold means creating a new account and moving the funds with a
-              migration transaction (not automated in v1). Verify receive address #0 on each device: <span className="mono">{addr0 ?? "—"}</span>
+              migration transaction (not automated in v1).{" "}
+              {kw ? (
+                <>
+                  Verify receive address #0 on each device: <span className="mono">{addr0 ?? "—"}</span>
+                </>
+              ) : (
+                "Proposers and admins see receive address #0 here, re-derived from the owners' xpubs, to verify on each device."
+              )}
             </p>
           </div>
-          <div className="card stack">
-            <h2>Descriptor</h2>
-            <div className="mono small break card" style={{ padding: 12 }}>
-              {wallet.descriptor.multipath} <CopyButton text={wallet.descriptor.multipath} />
+          {!desc || !kw ? (
+            <div className="card stack" data-testid="descriptor-hidden">
+              <h2>Descriptor</h2>
+              <p className="small muted">
+                The descriptor and the owners&apos; xpubs are shown to proposers and admins only. Anyone holding them can watch every address of this account, and
+                they are all that stands between a key compromise and the funds (see SECURITY.md).
+              </p>
+              <Warnings items={wallet.warnings} />
             </div>
-            <details>
-              <summary className="small muted" style={{ cursor: "pointer" }}>
-                Receive / change descriptors, and the browser-built one
-              </summary>
-              <div className="mono small break stack" style={{ marginTop: 8 }}>
-                <div>{wallet.descriptor.external}</div>
-                <div>{wallet.descriptor.internal}</div>
-                <div className="muted">browser: {buildDescriptor(sorted, wallet.threshold)}</div>
+          ) : (
+            <div className="card stack">
+              <h2>Descriptor</h2>
+              <div className="mono small break card" style={{ padding: 12 }}>
+                {desc.multipath} <CopyButton text={desc.multipath} />
               </div>
-            </details>
-            <div className="row">
-              <button className="btn secondary" onClick={() => void exportBsms()}>
-                ⇩ Export BSMS
-              </button>
-              <button className="btn secondary" onClick={() => download(`${wallet.name.replace(/\W+/g, "-")}-descriptor.txt`, wallet.descriptor.multipath + "\n", "text/plain")}>
-                ⇩ Descriptor
-              </button>
+              <details>
+                <summary className="small muted" style={{ cursor: "pointer" }}>
+                  Receive / change descriptors, and the browser-built one
+                </summary>
+                <div className="mono small break stack" style={{ marginTop: 8 }}>
+                  <div>{desc.external}</div>
+                  <div>{desc.internal}</div>
+                  <div className="muted">browser: {buildDescriptor(walletKeys(sorted) ?? [], wallet.threshold)}</div>
+                </div>
+              </details>
+              <div className="row">
+                {can(wallet.my_role, "backup") ? (
+                  <button className="btn secondary" onClick={() => void exportBsms()}>
+                    ⇩ Export BSMS
+                  </button>
+                ) : null}
+                <button className="btn secondary" onClick={() => download(`${wallet.name.replace(/\W+/g, "-")}-descriptor.txt`, desc.multipath + "\n", "text/plain")}>
+                  ⇩ Descriptor
+                </button>
+              </div>
+              <Warnings items={wallet.warnings} />
             </div>
-            <Warnings items={wallet.warnings} />
-          </div>
-          <div className="card">
-            <h2>Ledger</h2>
-            <LedgerRegistrations wallet={wallet} />
-          </div>
+          )}
+          {kw ? (
+            <div className="card">
+              <h2>Ledger</h2>
+              <LedgerRegistrations wallet={kw} />
+            </div>
+          ) : null}
           <div className="card">
             <h2>Queue ordering</h2>
             <div className="row">

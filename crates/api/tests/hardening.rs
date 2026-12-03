@@ -649,7 +649,7 @@ async fn viewer_can_only_look() {
     assert_eq!((s.status, s.body["my_role"].as_str()), (StatusCode::OK, Some("viewer")));
     let list = t.go(&mut viewer, "GET", "/wallets", None).await.body;
     assert_eq!(list[0]["role"], "viewer");
-    for path in [format!("/wallets/{w}/history"), format!("/wallets/{w}/proposals"), format!("/proposals/{pid}"), format!("/wallets/{w}/members"), format!("/wallets/{w}/backup")] {
+    for path in [format!("/wallets/{w}/history"), format!("/wallets/{w}/proposals"), format!("/proposals/{pid}"), format!("/wallets/{w}/members")] {
         assert_eq!(t.go(&mut viewer, "GET", &path, None).await.status, StatusCode::OK, "{path}");
     }
     assert_eq!(t.go(&mut viewer, "POST", &format!("/wallets/{w}/sync"), None).await.status, StatusCode::OK);
@@ -673,6 +673,63 @@ async fn viewer_can_only_look() {
         assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden")), "{m} {path}: {}", r.body);
     }
     assert_eq!(t.go(&mut admin, "GET", &format!("/proposals/{pid}"), None).await.body["status"], "pending", "untouched");
+}
+
+/// Key material (xpubs, descriptors, PSBT global xpubs, the Ledger policy, the backup) never
+/// reaches a viewer. Proposers get what signing needs; only admins get `/backup`.
+#[tokio::test]
+async fn viewer_gets_no_key_material() {
+    use bitcoin::psbt::Psbt;
+    use std::str::FromStr;
+    let Crew { t, mut admin, mut proposer, mut viewer, w, .. } = crew().await;
+    let xpubs: Vec<String> = three_owners().iter().map(|o| o.xpub.to_string()).collect();
+    let pid = t.go(&mut admin, "POST", &format!("/wallets/{w}/proposals"), Some(spend(10_000))).await.body["id"].as_i64().unwrap();
+    let leaks = |v: &Value| xpubs.iter().any(|x| v.to_string().contains(x.as_str()));
+
+    // Viewer: every read it is allowed carries no xpub, in any field.
+    let s = t.go(&mut viewer, "GET", &format!("/wallets/{w}"), None).await;
+    assert_eq!(s.status, StatusCode::OK);
+    assert_eq!((s.body["keys_visible"].as_bool(), s.body["descriptor"].is_null()), (Some(false), true), "{}", s.body);
+    assert!(s.body["owners"].as_array().unwrap().iter().all(|o| o.get("xpub").is_none() && o["fingerprint"].is_string()));
+    for path in [
+        format!("/wallets/{w}"),
+        "/wallets".to_string(),
+        format!("/wallets/{w}/history"),
+        format!("/wallets/{w}/proposals"),
+        format!("/proposals/{pid}"),
+        format!("/wallets/{w}/members"),
+        format!("/wallets/{w}/utxos"),
+        format!("/wallets/{w}/addresses?kind=receive"),
+    ] {
+        let r = t.go(&mut viewer, "GET", &path, None).await;
+        assert_eq!(r.status, StatusCode::OK, "{path}");
+        assert!(!leaks(&r.body), "{path} leaks an xpub to a viewer: {}", r.body);
+    }
+    // The viewer's PSBT is the same transaction, minus the global xpubs.
+    let vp = Psbt::from_str(t.go(&mut viewer, "GET", &format!("/proposals/{pid}"), None).await.body["psbt"].as_str().unwrap()).unwrap();
+    let ap = Psbt::from_str(t.go(&mut admin, "GET", &format!("/proposals/{pid}"), None).await.body["psbt"].as_str().unwrap()).unwrap();
+    assert!(vp.xpub.is_empty() && ap.xpub.len() == 3);
+    assert_eq!(vp.unsigned_tx, ap.unsigned_tx);
+    for path in [format!("/wallets/{w}/backup"), format!("/wallets/{w}/ledger")] {
+        let r = t.go(&mut viewer, "GET", &path, None).await;
+        assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden")), "{path}");
+        assert!(!leaks(&r.body));
+    }
+
+    // Proposer: keys for signing (summary, PSBT, Ledger policy), but no backup.
+    let s = t.go(&mut proposer, "GET", &format!("/wallets/{w}"), None).await.body;
+    assert_eq!(s["keys_visible"], json!(true));
+    assert!(s["owners"].as_array().unwrap().iter().all(|o| xpubs.contains(&o["xpub"].as_str().unwrap().to_string())));
+    assert!(s["descriptor"]["multipath"].is_string());
+    let pp = Psbt::from_str(t.go(&mut proposer, "GET", &format!("/proposals/{pid}"), None).await.body["psbt"].as_str().unwrap()).unwrap();
+    assert_eq!(pp.xpub.len(), 3);
+    assert_eq!(t.go(&mut proposer, "GET", &format!("/wallets/{w}/ledger"), None).await.status, StatusCode::OK);
+    assert_eq!(t.go(&mut proposer, "GET", &format!("/wallets/{w}/backup"), None).await.status, StatusCode::FORBIDDEN);
+
+    // Admin: everything, including the backup.
+    let b = t.go(&mut admin, "GET", &format!("/wallets/{w}/backup"), None).await;
+    assert_eq!(b.status, StatusCode::OK);
+    assert!(b.body["bsms"].is_string() && leaks(&b.body));
 }
 
 #[tokio::test]

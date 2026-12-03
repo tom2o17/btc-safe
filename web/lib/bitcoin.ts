@@ -7,7 +7,7 @@
 import { Psbt, Transaction, address as baddress, networks, payments } from "bitcoinjs-lib";
 import { BIP32Factory } from "bip32";
 import * as ecc from "@bitcoinerlab/secp256k1";
-import type { Owner, Proposal } from "./api";
+import type { Owner, Proposal, Wallet } from "./api";
 
 const bip32 = BIP32Factory(ecc);
 
@@ -17,7 +17,24 @@ export function networkFor(name: string) {
 
 const toHex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 
-export type KeyOwner = Pick<Owner, "xpub" | "fingerprint" | "path"> & { name?: string };
+export type KeyOwner = Pick<Owner, "fingerprint" | "path"> & { xpub: string; name?: string };
+
+/**
+ * The owners with their xpubs, or null when the server withheld them (viewers get no key
+ * material). Everything that re-derives addresses in the browser goes through this.
+ */
+export function walletKeys<T extends Owner>(owners: T[]): (T & { xpub: string })[] | null {
+  return owners.every((o) => typeof o.xpub === "string" && o.xpub.length > 0) ? (owners as (T & { xpub: string })[]) : null;
+}
+
+/** A wallet whose owners carry xpubs: what signing and on-device address checks need. */
+export type KeyedWallet = Omit<Wallet, "owners"> & { owners: (Owner & { xpub: string })[] };
+
+/** The wallet if the server sent its xpubs (proposers and admins), else null (viewers). */
+export function keyedWallet(w: Wallet): KeyedWallet | null {
+  const owners = walletKeys(w.owners);
+  return owners ? { ...w, owners } : null;
+}
 
 /** P2WSH sortedmulti address at `<chain>/<index>` derived in the browser. */
 export function deriveAddress(owners: KeyOwner[], threshold: number, chain: 0 | 1, index: number, network = networks.testnet): string {
@@ -141,7 +158,11 @@ export type CheckResult = { ok: boolean; problems: string[]; changeVerified: num
  * Cross-checks the server's proposal summary against the PSBT it serves, and re-derives
  * every output the server calls "change" from the wallet's xpubs.
  */
-export function crossCheck(p: Proposal, owners: KeyOwner[], threshold: number, networkName: string): CheckResult {
+/**
+ * `owners` null (a viewer, who gets no xpubs): everything is checked except that change goes back
+ * to this wallet, which needs the xpubs; change outputs then stay unverified, not failed.
+ */
+export function crossCheck(p: Proposal, owners: KeyOwner[] | null, threshold: number, networkName: string): CheckResult {
   const problems: string[] = [];
   const changeVerified: number[] = [];
   if (!p.psbt) return { ok: false, problems: ["server sent no PSBT"], changeVerified, decoded: null };
@@ -185,7 +206,7 @@ export function crossCheck(p: Proposal, owners: KeyOwner[], threshold: number, n
     if (s.amount_sats !== o.amount) problems.push(`output ${o.vout}: amount ${o.amount} in PSBT vs ${s.amount_sats} on server`);
     if (s.is_change) {
       if (s.change_index === null) problems.push(`output ${o.vout}: marked change without an index`);
-      else {
+      else if (owners) {
         try {
           const mine = deriveAddress(owners, threshold, 1, s.change_index, network);
           if (mine === o.address) changeVerified.push(o.vout);

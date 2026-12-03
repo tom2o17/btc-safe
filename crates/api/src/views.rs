@@ -8,6 +8,7 @@ use btc_safe_store::{ProposalRow, WalletRow};
 use btc_safe_wallet::Balance;
 use serde_json::{json, Value};
 
+use crate::roles::Role;
 use crate::ApiResult;
 
 pub fn sat_vb(kwu: i64) -> f64 {
@@ -23,12 +24,30 @@ pub fn balance(b: &Balance) -> Value {
     })
 }
 
-pub fn wallet(w: &WalletRow, policy: &WalletPolicy, bal: Option<&Balance>, queue: usize, tip: Option<u32>) -> ApiResult<Value> {
+/// Wallet view for a member with `role`. Viewers get no key material (`Role::sees_keys`): owners
+/// carry no `xpub` and `descriptor` is null, flagged by `keys_visible: false`.
+pub fn wallet(w: &WalletRow, policy: &WalletPolicy, bal: Option<&Balance>, queue: usize, tip: Option<u32>, role: Role) -> ApiResult<Value> {
+    let keys = role.sees_keys();
     let owners: Vec<Value> = w
         .owners
         .iter()
-        .map(|o| json!({ "id": o.id, "name": o.name, "fingerprint": o.fingerprint, "path": o.path, "xpub": o.xpub, "kind": o.kind, "position": o.position }))
+        .map(|o| {
+            let mut v = json!({ "id": o.id, "name": o.name, "fingerprint": o.fingerprint, "path": o.path, "kind": o.kind, "position": o.position });
+            if keys {
+                v["xpub"] = json!(o.xpub);
+            }
+            v
+        })
         .collect();
+    let descriptor = if keys {
+        json!({
+            "external": w.descriptor_ext,
+            "internal": w.descriptor_int,
+            "multipath": policy.multipath_descriptor_string()?,
+        })
+    } else {
+        Value::Null
+    };
     Ok(json!({
         "id": w.id,
         "name": w.name,
@@ -37,11 +56,8 @@ pub fn wallet(w: &WalletRow, policy: &WalletPolicy, bal: Option<&Balance>, queue
         "owners_count": w.owners.len(),
         "owners": owners,
         "policy": format!("P2WSH sortedmulti {}-of-{}", w.threshold, w.owners.len()),
-        "descriptor": {
-            "external": w.descriptor_ext,
-            "internal": w.descriptor_int,
-            "multipath": policy.multipath_descriptor_string()?,
-        },
+        "descriptor": descriptor,
+        "keys_visible": keys,
         "ordering_mode": w.ordering_mode,
         "balance": bal.map(balance),
         "queue_count": queue,
@@ -87,9 +103,11 @@ fn chain_depth(w: &WalletRow, p: &ProposalRow, confirmations_final: u32) -> Valu
 }
 
 /// Full proposal view. Signature status is recomputed from the stored PSBT on every read.
-pub fn proposal(w: &WalletRow, policy: &WalletPolicy, p: &ProposalRow, include_psbt: bool, confirmations_final: u32) -> ApiResult<Value> {
+/// `psbt_for`: include the PSBT, shaped for that role. Roles that don't see keys get it without
+/// the BIP-174 global xpubs (per-input derivations carry child pubkeys only, no chain codes).
+pub fn proposal(w: &WalletRow, policy: &WalletPolicy, p: &ProposalRow, psbt_for: Option<Role>, confirmations_final: u32) -> ApiResult<Value> {
     let spec = p.spec()?;
-    let psbt = p.psbt()?;
+    let mut psbt = p.psbt()?;
     let st = validate::signature_status(policy, &spec, &psbt)?;
     let mut v = json!({
         "id": p.id,
@@ -118,7 +136,10 @@ pub fn proposal(w: &WalletRow, policy: &WalletPolicy, p: &ProposalRow, include_p
         "updated_at": p.updated_at,
         "note": "Proposal ids are display order only; Bitcoin has no nonce. In parallel mode queued proposals are independent; in strict-order mode each spends its predecessor's change.",
     });
-    if include_psbt {
+    if let Some(role) = psbt_for {
+        if !role.sees_keys() {
+            psbt.xpub.clear();
+        }
         v["psbt"] = json!(psbt.to_string());
     }
     Ok(v)

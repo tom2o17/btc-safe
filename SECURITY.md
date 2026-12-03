@@ -38,3 +38,24 @@ against a self-hosted instance, and issues in third-party dependencies with no i
 The public signet demo linked from the README is fine for manual testing with your own accounts.
 Please don't run automated scanners or load tests against it, and don't touch other users'
 accounts or wallets; run your own instance for that (see the README).
+
+## xpubs and descriptors are secrets
+
+The server never holds private keys, but what it does hold is close to it. Treat every cosigner
+xpub, and the wallet descriptor that combines them, as sensitive:
+
+- **Today, with no new math:** BIP32 non-hardened derivation means an account xpub plus *any one*
+  private key derived under it (a single receive or change key, leaked from a buggy signer or a
+  bad backup) gives the account xprv, and with it every key of that owner, past and future.
+- **Under a hypothetical secp256k1 break** (Shor, or a classical attack on 256-bit elliptic
+  curves): someone holding the descriptor needs only **M discrete-log solves** (2 for a 2-of-3)
+  to get M account xprvs and spend everything, at every address, whether or not it was ever
+  used or spent from. Without the descriptor they need one solve per address, and only for
+  addresses whose public keys are on chain (spent from or reused).
+
+So btc-safe limits who sees them: viewers get no xpubs, descriptors, Ledger policies or PSBT
+global xpubs. Proposers do get the xpubs and the descriptor, because signing and the browser's
+change check need them, so treat proposer access as access to the descriptor. Only admins get
+the BSMS export (`/backup`). Keep exported backups (BSMS, descriptor files, Caravan
+JSON) as carefully as the devices themselves, and prefer a fresh wallet (new xpubs) over
+reusing a descriptor that has been widely shared.

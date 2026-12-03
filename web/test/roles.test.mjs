@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { can, canDeleteProposal, parseRole } from "../lib/roles.ts";
 
 test("role table", () => {
-  const all = ["propose", "sign", "execute", "label", "ledger", "settings", "members", "delete_wallet"];
+  const all = ["propose", "sign", "execute", "label", "ledger", "settings", "members", "backup", "delete_wallet"];
   const allowed = (r) => all.filter((a) => can(r, a));
   assert.deepEqual(allowed("viewer"), []);
   assert.deepEqual(allowed("proposer"), ["propose", "sign", "execute", "label", "ledger"]);

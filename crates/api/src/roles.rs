@@ -2,9 +2,13 @@
 //!
 //! | Role | Can |
 //! |---|---|
-//! | viewer | read everything in the wallet (balances, history, addresses, proposals, members, backup), sync, leave |
-//! | proposer | + create proposals, upload signatures, **execute** (broadcast a fully signed proposal), delete proposals *they* created, labels, address book, Ledger registrations |
-//! | admin | + delete any proposal, wallet settings, delete the wallet, manage members and roles |
+//! | viewer | read balances, history, addresses, proposals and members, sync, leave. **No key material**: no xpubs, descriptors or PSBT global xpubs |
+//! | proposer | + the cosigner xpubs and descriptor (signing and the browser cross-check need them), create proposals, upload signatures, **execute** (broadcast a fully signed proposal), delete proposals *they* created, labels, address book, Ledger registrations |
+//! | admin | + the BSMS export (`/backup`), delete any proposal, wallet settings, delete the wallet, manage members and roles |
+//!
+//! Key material is gated because a descriptor turns the wallet's safety into M discrete logs, and
+//! BIP32 non-hardened derivation means an xpub plus any one leaked child private key gives the
+//! account xprv (SECURITY.md). [`Role::sees_keys`] is the one rule every response uses.
 //!
 //! Execute is proposer-level on purpose: a proposal only executes once it carries the wallet's
 //! M owner signatures, which are the real authorization; broadcasting is just delivery. Viewers
@@ -30,6 +34,11 @@ impl Role {
             Role::Proposer => "proposer",
             Role::Admin => "admin",
         }
+    }
+
+    /// Whether responses for this role may carry cosigner xpubs, descriptors or PSBT global xpubs.
+    pub fn sees_keys(self) -> bool {
+        self >= Role::Proposer
     }
 
     pub fn parse(s: &str) -> Option<Role> {
@@ -58,7 +67,10 @@ pub fn required(method: &Method, segs: &[&str]) -> Option<Role> {
     match (segs, method.as_str()) {
         // Wallet reads.
         (["wallets", _], _) if read => Some(Viewer),
-        (["wallets", _, "backup" | "addresses" | "utxos" | "history" | "fees" | "proposals" | "address-book" | "ledger" | "members"], _) if read => Some(Viewer),
+        (["wallets", _, "addresses" | "utxos" | "history" | "fees" | "proposals" | "address-book" | "members"], _) if read => Some(Viewer),
+        // Key material: the Ledger policy lists every cosigner xpub; the backup is the descriptor.
+        (["wallets", _, "ledger"], _) if read => Some(Proposer),
+        (["wallets", _, "backup"], _) if read => Some(Admin),
         (["wallets", _, "sync"], "POST") => Some(Viewer),
         // Wallet settings and lifecycle.
         (["wallets", _], "PATCH" | "DELETE") => Some(Admin),
@@ -94,6 +106,9 @@ mod tests {
         assert_eq!(r("POST", "proposals/1/execute"), Some(Role::Proposer));
         assert_eq!(r("POST", "proposals/1/signatures"), Some(Role::Proposer));
         assert_eq!(r("POST", "wallets/x/members"), Some(Role::Admin));
+        assert_eq!(r("GET", "wallets/x/backup"), Some(Role::Admin));
+        assert_eq!(r("GET", "wallets/x/ledger"), Some(Role::Proposer));
+        assert!(!Role::Viewer.sees_keys() && Role::Proposer.sees_keys() && Role::Admin.sees_keys());
         // Unlisted: denied.
         assert_eq!(r("POST", "wallets/x/backup"), None);
         assert_eq!(r("PUT", "wallets/x"), None);

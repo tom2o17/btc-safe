@@ -9,7 +9,7 @@ import { TrezorAddOwner } from "@/components/trezor";
 import { CopyButton, ErrorBox, Warnings } from "@/components/ui";
 import { api, type CreatedWallet } from "@/lib/api";
 import { LedgerOwnerButton } from "@/components/ledger";
-import { buildDescriptor, checkXpub, deriveAddress, networkFor, parseKeyExpression } from "@/lib/bitcoin";
+import { buildDescriptor, checkXpub, deriveAddress, networkFor, parseKeyExpression, walletKeys } from "@/lib/bitcoin";
 import { download } from "@/lib/format";
 import { formatLabel, MAX_IMPORT_BYTES, sniffWalletFile, walletFileName } from "@/lib/import-sniff";
 
@@ -428,8 +428,10 @@ function BackupStep({ w, clientAddrs, onOpen }: { w: CreatedWallet; clientAddrs:
   const [ticked, setTicked] = useState(false);
   // Independent check: re-derive the server's first addresses from the owners it stored.
   const derived = useMemo(() => {
+    const keys = walletKeys(w.owners);
+    if (!keys) return null;
     try {
-      return [0, 1, 2].map((i) => deriveAddress(w.owners, w.threshold, 0, i, networkFor(w.network)));
+      return [0, 1, 2].map((i) => deriveAddress(keys, w.threshold, 0, i, networkFor(w.network)));
     } catch {
       return null;
     }

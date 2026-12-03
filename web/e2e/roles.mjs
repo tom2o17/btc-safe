@@ -146,14 +146,27 @@ try {
   await v.goto(`${W}/transactions?open=${adminProp.id}`);
   const vrow = v.getByTestId(`tx-${adminProp.id}`);
   await vrow.getByText("View only").waitFor();
+  // No xpubs for viewers: the PSBT is still decoded and checked, change just can't be re-derived.
+  await vrow.getByTestId("check-no-keys").waitFor();
+  await none(vrow.getByTestId("mismatch"), "viewer: PSBT mismatch alert");
   for (const b of ["Delete", "Execute", "Sign with Ledger", "Sign with Trezor", "⇪ Upload signed PSBT"]) await none(vrow.getByRole("button", { name: b, exact: true }), `viewer: ${b}`);
   await v.goto(`${W}/receive`);
   await v.getByText("bitcoin:").first().waitFor();
+  await v.getByTestId("receive-unverified").waitFor();
+  await none(v.getByText("Don't use this address"), "viewer: false address mismatch");
   await none(v.getByRole("button", { name: "New address" }), "viewer: new address");
   await v.goto(`${W}/address-book`);
   await v.getByRole("heading", { name: "Address book" }).waitFor();
   await none(v.getByLabel("Entry name"), "viewer: address book form");
   await v.goto(`${W}/settings`);
+  await v.getByTestId("descriptor-hidden").waitFor();
+  await none(v.getByRole("button", { name: "⇩ Export BSMS" }), "viewer: BSMS export");
+  for (const path of [`/wallets/${w.id}/backup`, `/wallets/${w.id}/ledger`]) {
+    const st = await v.evaluate(async (p) => (await fetch(`/api${p}`)).status, path);
+    if (st !== 403) fail(`viewer GET ${path}: ${st}, expected 403`);
+  }
+  const summary = await v.evaluate(async (wid) => (await fetch(`/api/wallets/${wid}`)).json(), w.id);
+  if (summary.keys_visible !== false || summary.descriptor !== null || summary.owners.some((o) => "xpub" in o)) fail(`viewer summary carries key material: ${JSON.stringify(summary.owners)}`);
   await v.getByRole("button", { name: "Sharing" }).click();
   await v.getByTestId(`member-${viewer}`).waitFor();
   await none(v.getByLabel("Share with (email)"), "viewer: share form");
@@ -169,7 +182,7 @@ try {
     return { status: r.status, body: await r.text() };
   }, w.id);
   if (forced.status !== 403 || !forced.body.includes("forbidden")) fail(`viewer forced POST: ${forced.status} ${forced.body}`);
-  log("viewer: no send form / sign / execute / delete / address book / sharing; forced POST → 403 forbidden");
+  log("viewer: no send form / sign / execute / delete / address book / sharing / key material; forced POST → 403 forbidden");
 
   // ---- Proposer ----
   const p = await newPage();

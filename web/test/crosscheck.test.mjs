@@ -9,7 +9,7 @@ import { Psbt, Transaction, networks, payments, address as baddress } from "bitc
 import { BIP32Factory } from "bip32";
 import * as ecc from "@bitcoinerlab/secp256k1";
 import { testOwners } from "./trezor-mock.mjs";
-import { crossCheck } from "../lib/bitcoin.ts";
+import { crossCheck, keyedWallet, walletKeys } from "../lib/bitcoin.ts";
 
 const bip32 = BIP32Factory(ecc);
 const net = networks.testnet;
@@ -105,4 +105,25 @@ test("duplicate or unknown input rows are refused", () => {
 test("change that isn't ours is still refused", () => {
   const p = proposal([[RCPT, 50_000], [ATTACKER, 49_000]], { 1: 3 });
   assert.equal(check(p).ok, false);
+});
+
+test("without xpubs (viewer): everything but change is still checked, change stays unverified", () => {
+  const viewer = (p) => crossCheck(p, null, M, "signet");
+  const honest = viewer(proposal([[RCPT, 50_000], [addrAt(1, 3), 49_000]]));
+  assert.deepEqual(honest.problems, []);
+  assert.equal(honest.ok, true);
+  assert.deepEqual(honest.changeVerified, [], "change can't be verified without xpubs, so it is never marked ours");
+  const hidden = proposal([[RCPT, 50_000], [addrAt(1, 3), 24_000], [ATTACKER, 25_000]]);
+  hidden.outputs[2] = { ...hidden.outputs[1], change_index: 3 };
+  assert.equal(viewer(hidden).ok, false, "a hidden output is caught without xpubs too");
+});
+
+test("walletKeys / keyedWallet: null as soon as any owner lacks its xpub", () => {
+  const full = owners.map((o, i) => ({ id: `${i}`, name: `O${i}`, fingerprint: o.fingerprint, path: o.path, xpub: o.xpub, kind: "hardware", position: i }));
+  assert.equal(walletKeys(full), full);
+  const hidden = full.map(({ xpub, ...o }) => o);
+  assert.equal(walletKeys(hidden), null);
+  assert.equal(walletKeys([...full.slice(1), { ...full[0], xpub: "" }]), null);
+  assert.equal(keyedWallet({ id: "w", owners: hidden, threshold: M, network: "signet" }), null);
+  assert.equal(keyedWallet({ id: "w", owners: full, threshold: M, network: "signet" }).owners, full);
 });

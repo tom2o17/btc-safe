@@ -131,7 +131,8 @@ export type Member = { user_id: string; email: string; role: Role; added_at: str
 
 export type Balance = { confirmed_sats: number; unconfirmed_sats: number; reserved_sats: number; available_sats: number };
 
-export type Owner = { id: string; name: string; fingerprint: string; path: string; xpub: string; kind: string; position: number };
+/** `xpub` is absent for viewers: the server sends key material only to proposers and admins. */
+export type Owner = { id: string; name: string; fingerprint: string; path: string; xpub?: string; kind: string; position: number };
 
 export type WalletListItem = { id: string; name: string; network: string; threshold: number; owners_count: number; ordering_mode: string; role?: Role };
 
@@ -140,7 +141,10 @@ export type Wallet = WalletListItem & {
   my_role?: Role;
   owners: Owner[];
   policy: string;
-  descriptor: { external: string; internal: string; multipath: string };
+  /** Null when `keys_visible` is false (viewers). */
+  descriptor: { external: string; internal: string; multipath: string } | null;
+  /** False for viewers: no xpubs, no descriptor, PSBTs without global xpubs. */
+  keys_visible?: boolean;
   balance: Balance | null;
   queue_count: number;
   tip_height: number | null;
@@ -152,7 +156,8 @@ export type Wallet = WalletListItem & {
   created_at: string;
 };
 
-export type CreatedWallet = Wallet & {
+export type CreatedWallet = Omit<Wallet, "descriptor"> & {
+  descriptor: { external: string; internal: string; multipath: string };
   first_addresses: string[];
   backup: { bsms: string; descriptor: string; notice: string };
   verify: string;
