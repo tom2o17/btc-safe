@@ -221,3 +221,16 @@ export function crossCheck(p: Proposal, owners: KeyOwner[] | null, threshold: nu
   if (d.fee === null) problems.push("fee: PSBT lacks input amounts, can't compute it");
   return { ok: problems.length === 0, problems, changeVerified, decoded: d };
 }
+
+/**
+ * crossCheck against the wallet, for a user whose role does (`expectsKeys`: proposers and admins,
+ * `can(role, "sign")`) or doesn't (viewers) receive the owners' xpubs. Missing xpubs are only
+ * normal for a viewer; for anyone else the change can't be verified, so the check fails instead of
+ * falling back to the viewer's unverified-change note.
+ */
+export function crossCheckFor(p: Proposal, wallet: Pick<Wallet, "owners" | "threshold" | "network">, expectsKeys: boolean): CheckResult {
+  const owners = walletKeys(wallet.owners);
+  const r = crossCheck(p, owners, wallet.threshold, wallet.network);
+  if (owners || !expectsKeys) return r;
+  return { ...r, ok: false, problems: [...r.problems, "the server sent no owner xpubs for your role, so change can't be re-derived"] };
+}

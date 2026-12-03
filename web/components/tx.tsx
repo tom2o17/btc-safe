@@ -3,7 +3,7 @@
 import { Usd } from "@/components/price";
 import { useEffect, useMemo, useState } from "react";
 import { api, type BookEntry, type Proposal, type Wallet } from "@/lib/api";
-import { crossCheck, keyedWallet, walletKeys } from "@/lib/bitcoin";
+import { crossCheckFor, keyedWallet, walletKeys } from "@/lib/bitcoin";
 import { ago, btc, chainStatus, short } from "@/lib/format";
 import { can, canDeleteProposal } from "@/lib/roles";
 import { useMe } from "./auth";
@@ -79,10 +79,10 @@ export function TxRow({
   const first = rec[0];
   const keys = walletKeys(wallet.owners);
   const kw = keyedWallet(wallet);
-  const check = useMemo(() => (full ? crossCheck(full, walletKeys(wallet.owners), wallet.threshold, wallet.network) : null), [full, wallet]);
+  const canSign = can(wallet.my_role, "sign");
+  const check = useMemo(() => (full ? crossCheckFor(full, wallet, canSign) : null), [full, wallet, canSign]);
   const active = ["pending", "signing", "ready"].includes(view.status);
   const me = useMe();
-  const canSign = can(wallet.my_role, "sign");
   const canExecute = can(wallet.my_role, "execute");
   const canDelete = canDeleteProposal(wallet.my_role, view.created_by, me?.email);
 
@@ -159,7 +159,7 @@ export function TxRow({
                 </div>
               ) : null}
               {check?.ok && keys ? <div className="alert ok small">✓ Decoded in this browser: inputs, outputs, fee and txid match the server; change re-derived from the owners&apos; xpubs.</div> : null}
-              {check?.ok && !keys ? (
+              {check?.ok && !keys && !canSign ? (
                 <div className="alert warn small" data-testid="check-no-keys">
                   Decoded in this browser: inputs, outputs, fee and txid match the server. Your viewer role doesn&apos;t receive the owners&apos; xpubs, so this
                   browser can&apos;t confirm that the change output goes back to this account.

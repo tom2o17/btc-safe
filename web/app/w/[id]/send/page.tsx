@@ -12,7 +12,7 @@ import { useMe } from "@/components/auth";
 import { ErrorBox, Warnings } from "@/components/ui";
 import { useWallet } from "@/components/wallet-context";
 import { api, ApiError, type BookEntry, type Fees, type Proposal } from "@/lib/api";
-import { crossCheck, keyedWallet, networkFor, walletKeys } from "@/lib/bitcoin";
+import { crossCheckFor, keyedWallet, networkFor } from "@/lib/bitcoin";
 import { btc, parseBtc } from "@/lib/format";
 import { can, parseRole } from "@/lib/roles";
 
@@ -119,7 +119,7 @@ function Send() {
     }
   }
 
-  const check = useMemo(() => (proposal ? crossCheck(proposal, walletKeys(wallet.owners), wallet.threshold, wallet.network) : null), [proposal, wallet]);
+  const check = useMemo(() => (proposal ? crossCheckFor(proposal, wallet, can(wallet.my_role, "sign")) : null), [proposal, wallet]);
   const kw = keyedWallet(wallet);
   const recipients = proposal?.outputs.filter((o) => !o.is_change) ?? [];
 
