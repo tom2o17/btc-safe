@@ -13,7 +13,16 @@ use btc_safe_core::validate::{self, ChangeSpec, InputSpec, ProposalSpec};
 use btc_safe_core::Keychain;
 use btc_safe_store::{self as store, NewProposal, OrderingMode, StatusUpdate, StoreError};
 
+/// `connect` seals any plaintext it finds, so it must not run while
+/// `seal_existing_encrypts_plaintext_rows_once` holds rows in plaintext on purpose.
+static PLAINTEXT_WINDOW: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn plaintext_window() -> tokio::sync::MutexGuard<'static, ()> {
+    PLAINTEXT_WINDOW.lock().await
+}
+
 async fn pool() -> store::sqlx::PgPool {
+    let _window = plaintext_window().await;
     let url = std::env::var("BTC_SAFE_TEST_DATABASE_URL").unwrap_or_else(|_| {
         format!("postgres:///btc_safe_test?host=/tmp&user={}", std::env::var("USER").unwrap_or_else(|_| "postgres".into()))
     });
@@ -194,6 +203,7 @@ async fn seal_existing_encrypts_plaintext_rows_once() {
     let psbt_before = store::get_proposal(&mut c, pid).await.unwrap().psbt;
 
     // Everything above was sealed on write. Turn it back into a pre-encryption row.
+    let window = plaintext_window().await;
     let sealed = raw_cols(&mut c, w, pid).await;
     assert!(seal::is_sealed_text(&sealed.0) && seal::is_sealed_text(&sealed.1) && seal::is_sealed_json(&sealed.2));
     assert!(sealed.3.iter().all(|x| seal::is_sealed_text(x)) && seal::is_sealed_bytes(&sealed.4) && seal::is_sealed_json(&sealed.5));
@@ -216,6 +226,7 @@ async fn seal_existing_encrypts_plaintext_rows_once() {
     assert!(seal::plaintext_left(&pool).await.unwrap() >= 7, "3 xpubs, 1 wallet row (both descriptors), changeset, psbt, ledger keys");
 
     let n = seal::seal_existing(&pool, &key).await.unwrap();
+    drop(window);
     assert!(n.owner_xpubs >= 3 && n.descriptors >= 2 && n.changesets >= 1 && n.psbts >= 1 && n.ledger_keys >= 1, "{n:?}");
     let once = raw_cols(&mut c, w, pid).await;
     assert!(seal::is_sealed_text(&once.0) && seal::is_sealed_text(&once.1) && seal::is_sealed_json(&once.2));
