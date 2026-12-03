@@ -28,6 +28,7 @@ async fn app() -> App {
         format!("postgres:///btc_safe_test?host=/tmp&user={}", std::env::var("USER").unwrap_or_else(|_| "postgres".into()))
     });
     let mem = MemoryChain::new(Network::Signet);
+    btc_safe_store::seal::install(btc_safe_store::seal::DataKey::from_bytes(&btc_safe_testkit::DATA_KEY)).unwrap();
     let pool = btc_safe_store::connect(&url).await.unwrap();
     let st = AppState::new(pool.clone(), Arc::new(WalletCache::new()), Arc::new(mem.clone()), Some(mem));
     let s = common::login(&pool, &st.auth).await;
@@ -150,6 +151,7 @@ async fn hmac_not_in_audit_log() {
     let url = std::env::var("BTC_SAFE_TEST_DATABASE_URL").unwrap_or_else(|_| {
         format!("postgres:///btc_safe_test?host=/tmp&user={}", std::env::var("USER").unwrap_or_else(|_| "postgres".into()))
     });
+    btc_safe_store::seal::install(btc_safe_store::seal::DataKey::from_bytes(&btc_safe_testkit::DATA_KEY)).unwrap();
     let pool = btc_safe_store::connect(&url).await.unwrap();
     let n: i64 = btc_safe_store::sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE wallet_id = $1::uuid AND payload::text LIKE '%' || $2 || '%'")
         .bind(wid)

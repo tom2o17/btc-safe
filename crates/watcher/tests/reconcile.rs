@@ -21,6 +21,7 @@ async fn pool() -> PgPool {
     let url = std::env::var("BTC_SAFE_TEST_DATABASE_URL").unwrap_or_else(|_| {
         format!("postgres:///btc_safe_test?host=/tmp&user={}", std::env::var("USER").unwrap_or_else(|_| "postgres".into()))
     });
+    btc_safe_store::seal::install(btc_safe_store::seal::DataKey::from_bytes(&btc_safe_testkit::DATA_KEY)).unwrap();
     store::connect(&url).await.unwrap()
 }
 
