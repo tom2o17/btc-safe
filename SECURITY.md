@@ -56,6 +56,17 @@ xpub, and the wallet descriptor that combines them, as sensitive:
 So btc-safe limits who sees them: viewers get no xpubs, descriptors, Ledger policies or PSBT
 global xpubs. Proposers do get the xpubs and the descriptor, because signing and the browser's
 change check need them, so treat proposer access as access to the descriptor. Only admins get
-the BSMS export (`/backup`). Keep exported backups (BSMS, descriptor files, Caravan
+the BSMS export (`/backup`).
+
+At rest, the server encrypts xpubs, descriptors, the BDK changeset, PSBTs and Ledger policies
+with AES-256-GCM under `BTC_SAFE_DATA_KEY`, which is never stored in Postgres, so a database
+dump or backup alone doesn't reveal them. The running server still decrypts them to derive
+addresses, so this protects copies of the database, not a compromised server. It also doesn't
+hide which addresses and coins belong to a wallet (proposal inputs and outputs, signatures and
+transactions are stored in the clear). Backups and WAL archives taken before the first start
+with a key still hold plaintext; so do dead row versions until Postgres vacuums them, so run
+`VACUUM FULL owners, wallets, proposals, ledger_policies` after that first start.
+
+Keep exported backups (BSMS, descriptor files, Caravan
 JSON) as carefully as the devices themselves, and prefer a fresh wallet (new xpubs) over
 reusing a descriptor that has been widely shared.

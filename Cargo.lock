@@ -438,6 +438,7 @@ dependencies = [
  "btc-safe-core",
  "btc-safe-testkit",
  "chrono",
+ "ring",
  "serde",
  "serde_json",
  "sqlx",

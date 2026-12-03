@@ -125,6 +125,7 @@ Migrations run automatically on startup.
 | Var | Default | Meaning |
 |---|---|---|
 | `DATABASE_URL` | — (required) | Postgres connection string |
+| `BTC_SAFE_DATA_KEY` | — (required unless `CHAIN=memory`) | 32 bytes, base64 (`openssl rand -base64 32`). Encrypts xpubs, descriptors, the BDK changeset, PSBTs and Ledger policies at rest (AES-256-GCM). Keep it outside Postgres and its backups; the server refuses to start with a missing or wrong key. Losing it loses that coordination data, not funds |
 | `CHAIN` | `esplora` | `esplora` or `memory` (in-process simulator, enables `/dev/*`) |
 | `ESPLORA_URL` | mempool.space signet API | must serve signet: the genesis hash is checked at startup |
 | `NETWORK` | `signet` | mainnet is refused; other test networks only with `CHAIN=memory` |
@@ -202,8 +203,12 @@ in Chrome).
 
 Two images plus Postgres, all from the repo root as build context:
 
-- `api`: root [`Dockerfile`](Dockerfile). Set `DATABASE_URL`, `COOKIE_SECURE=true`,
-  `WEB_ORIGIN`, and `CLIENT_IP_HEADER` if it sits behind a proxy that overwrites that header.
+- `api`: root [`Dockerfile`](Dockerfile). Set `DATABASE_URL`, `BTC_SAFE_DATA_KEY`,
+  `COOKIE_SECURE=true`, `WEB_ORIGIN`, and `CLIENT_IP_HEADER` if it sits behind a proxy that
+  overwrites that header. On the first start with a key, existing plaintext rows are encrypted
+  in place: stop every older API instance first (rows they write in plaintext are refused until
+  the next restart seals them), then run `VACUUM FULL owners, wallets, proposals,
+  ledger_policies` and treat earlier backups as plaintext. There is no key rotation yet.
 - `web`: [`Dockerfile.web`](Dockerfile.web), with build arg `BTC_SAFE_API` set to the API's
   internal address (Next.js fixes the `/api/*` rewrite target at build time).
 - Postgres: keep it off the public internet.

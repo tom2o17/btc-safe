@@ -95,6 +95,11 @@ pub fn sign_p2wsh(
     (PublicKey::new(sk.public_key(&secp)), ecdsa::Signature { signature: sig, sighash_type: ty })
 }
 
+/// TEST-ONLY data key for encryption at rest. Every test binary installs it before connecting
+/// (`btc_safe_store::seal::install`), so the whole suite runs with encryption on, under one key,
+/// against the shared test database.
+pub const DATA_KEY: [u8; 32] = [0x5a; 32];
+
 /// Three deterministic signet owners.
 pub fn three_owners() -> Vec<TestOwner> {
     vec![

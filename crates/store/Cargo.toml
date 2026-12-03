@@ -19,6 +19,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 chrono.workspace = true
+# AES-256-GCM for encryption at rest (seal.rs). Already in the tree through rustls.
+ring = "0.17"
 
 [dev-dependencies]
 tokio.workspace = true

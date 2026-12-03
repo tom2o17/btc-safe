@@ -22,6 +22,7 @@ use uuid::Uuid;
 pub use sqlx;
 
 pub mod limits;
+pub mod seal;
 pub mod users;
 
 #[derive(Debug, thiserror::Error)]
@@ -38,6 +39,8 @@ pub enum StoreError {
     Db(#[from] sqlx::Error),
     #[error("migration: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
+    #[error("encryption at rest: {0}")]
+    Sealed(String),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -46,9 +49,13 @@ fn corrupt<E: std::fmt::Display>(e: E) -> StoreError {
     StoreError::Corrupt(e.to_string())
 }
 
+/// Connect, migrate, then [`seal::prepare`]: with a data key installed ([`seal::install`]) this
+/// checks the key and encrypts any rows still in plaintext; without one it refuses a database
+/// that holds encrypted data.
 pub async fn connect(url: &str) -> Result<PgPool> {
     let pool = PgPoolOptions::new().max_connections(10).connect(url).await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
+    seal::prepare(&pool).await?;
     Ok(pool)
 }
 
@@ -162,12 +169,13 @@ impl WalletRow {
 }
 
 fn wallet_from_row(r: &PgRow) -> Result<WalletRow> {
+    let id: Uuid = r.try_get("id")?;
     Ok(WalletRow {
-        id: r.try_get("id")?,
+        id,
         name: r.try_get("name")?,
         network: r.try_get("network")?,
-        descriptor_ext: r.try_get("descriptor_ext")?,
-        descriptor_int: r.try_get("descriptor_int")?,
+        descriptor_ext: seal::read_text(&seal::aad_descriptor(id, false), r.try_get("descriptor_ext")?)?,
+        descriptor_int: seal::read_text(&seal::aad_descriptor(id, true), r.try_get("descriptor_int")?)?,
         threshold: r.try_get("threshold")?,
         policy_kind: r.try_get("policy_kind")?,
         ordering_mode: r.try_get("ordering_mode")?,
@@ -197,20 +205,21 @@ pub async fn insert_wallet(
     .bind(id)
     .bind(name)
     .bind(network_str(policy.network()))
-    .bind(policy.descriptor_string(Keychain::External).map_err(corrupt)?)
-    .bind(policy.descriptor_string(Keychain::Internal).map_err(corrupt)?)
+    .bind(seal::write_text(&seal::aad_descriptor(id, false), &policy.descriptor_string(Keychain::External).map_err(corrupt)?)?)
+    .bind(seal::write_text(&seal::aad_descriptor(id, true), &policy.descriptor_string(Keychain::Internal).map_err(corrupt)?)?)
     .bind(policy.threshold() as i32)
     .bind(ordering.as_str())
     .execute(&mut *conn)
     .await?;
     for (pos, o) in policy.owners().iter().enumerate() {
+        let owner = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO owners (id, wallet_id, name, xpub, fingerprint, path, position) VALUES ($1,$2,$3,$4,$5,$6,$7)",
         )
-        .bind(Uuid::new_v4())
+        .bind(owner)
         .bind(id)
         .bind(&o.name)
-        .bind(o.xpub.to_string())
+        .bind(seal::write_text(&seal::aad_owner_xpub(owner), &o.xpub.to_string())?)
         .bind(o.fingerprint.to_string())
         .bind(o.path.to_string())
         .bind(pos as i32)
@@ -227,10 +236,11 @@ async fn owners_of(conn: &mut PgConnection, wallet_id: Uuid) -> Result<Vec<Owner
         .await?;
     rows.iter()
         .map(|r| {
+            let id: Uuid = r.try_get("id")?;
             Ok(OwnerRow {
-                id: r.try_get("id")?,
+                id,
                 name: r.try_get("name")?,
-                xpub: r.try_get("xpub")?,
+                xpub: seal::read_text(&seal::aad_owner_xpub(id), r.try_get("xpub")?)?,
                 fingerprint: r.try_get("fingerprint")?,
                 path: r.try_get("path")?,
                 kind: r.try_get("kind")?,
@@ -302,13 +312,13 @@ pub async fn alloc_index(conn: &mut PgConnection, id: Uuid, keychain: Keychain) 
 
 pub async fn load_changeset(conn: &mut PgConnection, id: Uuid) -> Result<Option<serde_json::Value>> {
     let r = sqlx::query("SELECT bdk_changeset FROM wallets WHERE id = $1").bind(id).fetch_optional(&mut *conn).await?.ok_or(StoreError::NotFound)?;
-    Ok(r.try_get("bdk_changeset")?)
+    r.try_get::<Option<serde_json::Value>, _>("bdk_changeset")?.map(|cs| seal::read_json(&seal::aad_changeset(id), cs)).transpose()
 }
 
 pub async fn save_changeset(conn: &mut PgConnection, id: Uuid, cs: &serde_json::Value, tip: u32) -> Result<()> {
     sqlx::query("UPDATE wallets SET bdk_changeset = $2, tip_height = $3, last_synced_at = now() WHERE id = $1")
         .bind(id)
-        .bind(cs)
+        .bind(seal::write_json(&seal::aad_changeset(id), cs)?)
         .bind(tip as i32)
         .execute(&mut *conn)
         .await?;
@@ -423,13 +433,15 @@ const PROPOSAL_COLS: &str = "id, wallet_id, created_by, status, status_reason, p
      broadcast_txid, invalidated_by_txid, confirmed_height, created_at, updated_at";
 
 fn proposal_from_row(r: &PgRow) -> Result<ProposalRow> {
+    let id: i64 = r.try_get("id")?;
+    let wallet_id: Uuid = r.try_get("wallet_id")?;
     Ok(ProposalRow {
-        id: r.try_get("id")?,
-        wallet_id: r.try_get("wallet_id")?,
+        id,
+        wallet_id,
         created_by: r.try_get("created_by")?,
         status: r.try_get("status")?,
         status_reason: r.try_get("status_reason")?,
-        psbt: r.try_get("psbt")?,
+        psbt: seal::read_bytes(&seal::aad_psbt(wallet_id, id), r.try_get("psbt")?)?,
         unsigned_tx: r.try_get("unsigned_tx")?,
         unsigned_txid: r.try_get("unsigned_txid")?,
         fee_sats: r.try_get("fee_sats")?,
@@ -507,14 +519,16 @@ fn is_exclusion_violation(e: &sqlx::Error) -> bool {
 /// replacement group.
 pub async fn insert_proposal(conn: &mut PgConnection, np: NewProposal<'_>) -> Result<i64> {
     let s = np.summary;
-    let r = sqlx::query(
-        "INSERT INTO proposals (wallet_id, created_by, status, psbt, unsigned_tx, unsigned_txid, fee_sats, fee_rate_sat_kwu, \
+    // Reserve the id first: the sealed PSBT's associated data names it.
+    let id: i64 = sqlx::query("SELECT nextval(pg_get_serial_sequence('proposals', 'id'))").fetch_one(&mut *conn).await?.try_get(0)?;
+    sqlx::query(
+        "INSERT INTO proposals (id, wallet_id, created_by, status, psbt, unsigned_tx, unsigned_txid, fee_sats, fee_rate_sat_kwu, \
          est_vsize, sent_sats, rbf, fee_override, replaces_proposal_id, predecessor_proposal_id) \
-         VALUES ($1,$2,'pending',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id",
+         VALUES ($14,$1,$2,'pending',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
     )
     .bind(np.wallet_id)
     .bind(np.created_by)
-    .bind(np.psbt.serialize())
+    .bind(seal::write_bytes(&seal::aad_psbt(np.wallet_id, id), np.psbt.serialize())?)
     .bind(serialize(&np.spec.unsigned_tx))
     .bind(s.unsigned_txid.to_string())
     .bind(s.fee.to_sat() as i64)
@@ -525,9 +539,9 @@ pub async fn insert_proposal(conn: &mut PgConnection, np: NewProposal<'_>) -> Re
     .bind(np.fee_override)
     .bind(np.replaces)
     .bind(np.predecessor)
-    .fetch_one(&mut *conn)
+    .bind(id)
+    .execute(&mut *conn)
     .await?;
-    let id: i64 = r.try_get("id")?;
     let group: i64 = match np.replaces {
         Some(rep) => sqlx::query("SELECT COALESCE(group_id, id) AS g FROM proposals WHERE id = $1")
             .bind(rep)
@@ -737,7 +751,12 @@ pub async fn set_status(conn: &mut PgConnection, id: i64, from: Status, to: Stat
 }
 
 pub async fn update_psbt(conn: &mut PgConnection, id: i64, psbt: &Psbt) -> Result<()> {
-    sqlx::query("UPDATE proposals SET psbt = $2, updated_at = now() WHERE id = $1").bind(id).bind(psbt.serialize()).execute(&mut *conn).await?;
+    let wallet: Uuid = sqlx::query("SELECT wallet_id FROM proposals WHERE id = $1").bind(id).fetch_optional(&mut *conn).await?.ok_or(StoreError::NotFound)?.try_get("wallet_id")?;
+    sqlx::query("UPDATE proposals SET psbt = $2, updated_at = now() WHERE id = $1")
+        .bind(id)
+        .bind(seal::write_bytes(&seal::aad_psbt(wallet, id), psbt.serialize())?)
+        .execute(&mut *conn)
+        .await?;
     Ok(())
 }
 
@@ -900,7 +919,7 @@ pub async fn upsert_ledger_policy(
     .bind(owner_id)
     .bind(&policy.name)
     .bind(&policy.descriptor_template)
-    .bind(serde_json::to_value(&policy.keys).map_err(corrupt)?)
+    .bind(seal::write_json(&seal::aad_ledger_keys(wallet_id, owner_id), &serde_json::to_value(&policy.keys).map_err(corrupt)?)?)
     .bind(&policy_id[..])
     .bind(&hmac[..])
     .execute(&mut *conn)
@@ -922,12 +941,13 @@ pub async fn ledger_policies(conn: &mut PgConnection, wallet_id: Uuid) -> Result
     .await?;
     rows.iter()
         .map(|r| {
+            let owner_id: Uuid = r.try_get("owner_id")?;
             Ok(LedgerRegistration {
-                owner_id: r.try_get("owner_id")?,
+                owner_id,
                 policy: btc_safe_core::ledger::LedgerPolicy {
                     name: r.try_get("name")?,
                     descriptor_template: r.try_get("descriptor_template")?,
-                    keys: serde_json::from_value(r.try_get("keys")?).map_err(corrupt)?,
+                    keys: serde_json::from_value(seal::read_json(&seal::aad_ledger_keys(wallet_id, owner_id), r.try_get("keys")?)?).map_err(corrupt)?,
                 },
                 policy_id: r.try_get("policy_id")?,
                 hmac: r.try_get("hmac")?,

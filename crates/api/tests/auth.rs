@@ -36,6 +36,7 @@ struct T {
 }
 
 async fn setup(f: impl FnOnce(&mut AppState)) -> T {
+    btc_safe_store::seal::install(btc_safe_store::seal::DataKey::from_bytes(&btc_safe_testkit::DATA_KEY)).unwrap();
     let pool = btc_safe_store::connect(&db_url()).await.unwrap();
     let mem = MemoryChain::new(Network::Signet);
     let mut st = AppState::new(pool.clone(), Arc::new(WalletCache::new()), Arc::new(mem.clone()), Some(mem.clone()));

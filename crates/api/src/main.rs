@@ -2,6 +2,11 @@
 //!
 //! Env:
 //!   DATABASE_URL       postgres connection string (required)
+//!   BTC_SAFE_DATA_KEY  32 bytes, base64 (`openssl rand -base64 32`): encrypts xpubs, descriptors,
+//!                      the BDK changeset, PSBTs and Ledger policies at rest. Required unless
+//!                      CHAIN=memory; never stored in Postgres. Losing it loses that data (not
+//!                      funds: the owners' devices and backups still hold the keys). The CLI
+//!                      commands below need it too.
 //!   CHAIN              "esplora" (default) or "memory" (in-process simulator + /dev routes)
 //!   ESPLORA_URL        default https://mempool.space/signet/api. Must serve signet: the genesis
 //!                      hash is checked at startup and the server refuses to run otherwise.
@@ -114,12 +119,29 @@ async fn check_signet_esplora(url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Fail closed: outside the in-process simulator (CHAIN=memory) the server refuses to start
+/// without a data key, so key material is never written to Postgres in plaintext.
+fn install_data_key() -> anyhow::Result<()> {
+    match env("BTC_SAFE_DATA_KEY") {
+        Some(k) => {
+            btc_safe_store::seal::install(btc_safe_store::seal::DataKey::from_base64(&k)?)?;
+            tracing::info!("encryption at rest: on");
+        }
+        None if env("CHAIN").as_deref() == Some("memory") => {
+            tracing::warn!("BTC_SAFE_DATA_KEY not set: xpubs and descriptors are stored in plaintext (CHAIN=memory only)");
+        }
+        None => anyhow::bail!("BTC_SAFE_DATA_KEY is required (32 bytes, base64; generate with: openssl rand -base64 32)"),
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,sqlx=warn".into()))
         .init();
     let db = env("DATABASE_URL").ok_or_else(|| anyhow::anyhow!("DATABASE_URL is required"))?;
+    install_data_key()?;
     let pool = btc_safe_store::connect(&db).await?;
     let cfg = auth_config()?;
 
