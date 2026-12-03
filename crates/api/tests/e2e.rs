@@ -467,6 +467,53 @@ async fn import_and_auth() {
     assert_eq!(f["fast_sat_vb"], 5.0);
 }
 
+/// The default receive address is never one that already received funds, and reloading it
+/// doesn't allocate (no gap-limit growth). An older address can still be looked up on purpose,
+/// flagged `used`.
+#[tokio::test]
+async fn default_receive_address_is_never_used() {
+    let e = env().await;
+    let wid = e.create_wallet("parallel").await;
+    let recv = |q: &str| format!("/wallets/{wid}/addresses?kind=receive{q}");
+    let a = e.ok("GET", &recv(""), None).await;
+    assert_eq!((a["index"].as_u64(), a["used"].as_bool()), (Some(0), Some(false)));
+    assert_eq!(e.ok("GET", &recv(""), None).await["index"], 0, "reload: same address");
+
+    // Paid (unconfirmed is enough once synced): the default moves on, exactly once.
+    e.ok("POST", "/dev/fund", Some(json!({ "address": a["address"], "amount_sats": 50_000 }))).await;
+    e.ok("POST", &format!("/wallets/{wid}/sync"), None).await;
+    let b = e.ok("GET", &recv(""), None).await;
+    assert_eq!((b["index"].as_u64(), b["used"].as_bool()), (Some(1), Some(false)), "{b}");
+    assert_ne!(b["address"], a["address"]);
+    assert_eq!(e.ok("GET", &recv(""), None).await["index"], 1, "reload: no new allocation");
+    assert_eq!(e.ok("GET", &format!("/wallets/{wid}"), None).await["next_receive_index"], 2);
+
+    // Looking up the old one on purpose works and says it was used; past the frontier is 404.
+    let old = e.ok("GET", &recv("&index=0"), None).await;
+    assert_eq!((&old["address"], old["used"].as_bool()), (&a["address"], Some(true)));
+    assert_eq!(e.call("GET", &recv("&index=2"), None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(e.call("GET", &recv("&index=0&next=true"), None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(e.ok("GET", &format!("/wallets/{wid}"), None).await["next_receive_index"], 2, "lookups don't allocate");
+
+    // Addresses paid beyond what this server allocated (a restored wallet, or a cosigner's own
+    // software using the same descriptor): the next default skips past all of them.
+    let p = btc_safe_core::policy::WalletPolicy::new(
+        Network::Signet,
+        2,
+        e.owners.iter().map(|o| btc_safe_core::policy::OwnerKey { name: o.name.clone(), fingerprint: o.fingerprint, path: o.path.clone(), xpub: o.xpub }).collect(),
+    )
+    .unwrap();
+    for i in 1..=3 {
+        let addr = p.address(btc_safe_core::Keychain::External, i).unwrap().to_string();
+        e.ok("POST", "/dev/fund", Some(json!({ "address": addr, "amount_sats": 20_000 }))).await;
+    }
+    e.ok("POST", &format!("/wallets/{wid}/sync"), None).await;
+    let c = e.ok("GET", &recv(""), None).await;
+    assert_eq!((c["index"].as_u64(), c["used"].as_bool()), (Some(4), Some(false)), "{c}");
+    let n = e.ok("GET", &recv("&next=true"), None).await;
+    assert_eq!((n["index"].as_u64(), n["used"].as_bool()), (Some(5), Some(false)));
+}
+
 async fn v_id(e: &Env) -> String {
     e.create_wallet("parallel").await
 }

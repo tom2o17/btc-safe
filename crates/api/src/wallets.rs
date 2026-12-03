@@ -214,8 +214,19 @@ pub async fn backup(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResu
 pub struct AddrQuery {
     kind: Option<String>,
     next: Option<bool>,
+    /// Show this already-allocated address (read-only), e.g. to look up an older one.
+    index: Option<u32>,
 }
 
+/// `GET …/addresses?kind=receive` (no `next`, no `index`) is the receive address to hand out:
+/// the most recently allocated one if nothing has paid to it yet, otherwise a newly allocated
+/// one past every index that has been paid (allocation, `next=true` included, skips addresses
+/// someone already used outside this server). So an address that already received funds is
+/// never the default (as of the last sync), and page loads never
+/// move the index while the current address is unused (no gap-limit growth). This automatic
+/// step is open to viewers too: it advances at most one index per address that got paid, unlike
+/// `next=true`, which is proposer-only. `used` says whether the returned address has received
+/// funds (as of the last sync), so a client can warn when one is shown via `index`.
 pub async fn address(State(st): State<AppState>, Extension(access): Extension<WalletAccess>, Path(id): Path<Uuid>, Query(q): Query<AddrQuery>) -> ApiResult<Json<Value>> {
     // Allocating a fresh address moves the wallet's index (a write); viewers only read.
     if q.next.unwrap_or(false) && access.role < Role::Proposer {
@@ -234,22 +245,38 @@ pub async fn address(State(st): State<AppState>, Extension(access): Extension<Wa
         Keychain::External => row.next_receive_idx,
         Keychain::Internal => row.next_change_idx,
     };
-    let index = if q.next.unwrap_or(false) || (current == 0 && keychain == Keychain::External) {
+    let mut g = btc_safe_watcher::lock_loaded(&lw).await?;
+    let latest_used = current > 0 && g.wallet.is_used(keychain, current as u32 - 1);
+    let index = if let Some(i) = q.index {
+        if q.next.unwrap_or(false) {
+            return Err(ApiError::bad_request("use either next or index"));
+        }
+        if i64::from(i) >= i64::from(current) {
+            return Err(ApiError::not_found());
+        }
+        i
+    } else if q.next.unwrap_or(false) || (keychain == Keychain::External && (current == 0 || latest_used)) {
         if keychain == Keychain::Internal {
             return Err(ApiError::bad_request("change addresses are allocated by proposals"));
         }
-        store::alloc_index(&mut tx, id, keychain).await?
+        let mut i = store::alloc_index(&mut tx, id, keychain).await?;
+        // Bounded by what BDK tracks (allocated + lookahead), so this can't run away.
+        if let Some(last) = g.wallet.last_used_index(keychain) {
+            while i <= last {
+                i = store::alloc_index(&mut tx, id, keychain).await?;
+            }
+        }
+        i
     } else if current == 0 {
         return Err(ApiError::not_found());
     } else {
         current as u32 - 1
     };
     let labels = store::address_labels(&mut tx, id).await?;
-    {
-        let mut g = btc_safe_watcher::lock_loaded(&lw).await?;
-        g.wallet.reveal_to(keychain, index);
-        g.persist(&mut tx, id).await?;
-    }
+    g.wallet.reveal_to(keychain, index);
+    let used = g.wallet.is_used(keychain, index);
+    g.persist(&mut tx, id).await?;
+    drop(g);
     tx.commit().await?;
     let d = policy.derive(keychain, index)?;
     let label = labels.iter().find(|(k, i, _)| *k == keychain && *i == index).map(|(_, _, l)| l.clone());
@@ -260,6 +287,7 @@ pub async fn address(State(st): State<AppState>, Extension(access): Extension<Wa
         "address": policy.address(keychain, index)?.to_string(),
         "witness_script": d.witness_script.to_hex_string(),
         "label": label,
+        "used": used,
         "verify": "Before sending large amounts, verify this address on a signing device that has the wallet registered.",
     })))
 }

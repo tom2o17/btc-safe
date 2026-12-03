@@ -8,13 +8,18 @@ import { useWallet } from "@/components/wallet-context";
 import { api, type AddressInfo } from "@/lib/api";
 import { deriveAddress, networkFor } from "@/lib/bitcoin";
 import { can } from "@/lib/roles";
+import { addressReuseWarning } from "@/lib/warnings";
 
 export default function Receive() {
-  const { wallet, receive, setReceive } = useWallet();
+  const { wallet, receive: current, setReceive } = useWallet();
+  // An address looked up on purpose stays on this page; the wallet-wide current one is untouched.
+  const [looked, setLooked] = useState<AddressInfo | null>(null);
+  const receive = looked ?? current;
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState(false);
+  const [lookup, setLookup] = useState("");
 
   // The server derives addresses, so a compromised server could show its own. Re-derive here.
   const browser = useMemo(() => {
@@ -33,6 +38,7 @@ export default function Receive() {
     try {
       const a = await api<AddressInfo>(`/wallets/${wallet.id}/addresses?kind=receive&next=true`);
       setReceive(a);
+      setLooked(null);
       setLabel("");
     } catch (e) {
       setError(e);
@@ -41,11 +47,29 @@ export default function Receive() {
     }
   }
 
+  /** `index`: look up an allocated address on purpose (read-only). null: back to the address to hand out. */
+  async function show(index: string | null) {
+    setError(null);
+    try {
+      const a = await api<AddressInfo>(`/wallets/${wallet.id}/addresses?kind=receive${index === null ? "" : `&index=${index}`}`);
+      if (index === null) {
+        setReceive(a);
+        setLooked(null);
+      } else {
+        setLooked(a);
+      }
+      setLabel("");
+    } catch (e) {
+      setError(e);
+    }
+  }
+
   async function saveLabel() {
     if (!receive) return;
     try {
       await api(`/wallets/${wallet.id}/addresses/${receive.index}/label`, { body: { label, kind: "receive" } });
-      setReceive({ ...receive, label });
+      if (looked) setLooked({ ...receive, label });
+      else setReceive({ ...receive, label });
       setSaved(true);
       setTimeout(() => setSaved(false), 1500);
     } catch (e) {
@@ -54,6 +78,7 @@ export default function Receive() {
   }
 
   if (!receive) return <div className="muted">Loading address…</div>;
+  const reuse = addressReuseWarning(receive.used, can(wallet.my_role, "allocate"));
 
   return (
     <div style={{ maxWidth: 820 }}>
@@ -63,6 +88,11 @@ export default function Receive() {
           <div className="small muted">
             {wallet.name} · {wallet.threshold}-of-{wallet.owners_count} · {wallet.network}
           </div>
+          {reuse ? (
+            <div className="alert err" data-testid="receive-used">
+              <strong>⚠ Already used.</strong> {reuse}
+            </div>
+          ) : null}
           <div className="addrbig" data-testid="receive-address">
             {receive.address} <CopyButton text={receive.address} />
           </div>
@@ -116,6 +146,25 @@ export default function Receive() {
             New address
           </button>
         ) : null}
+      </div>
+      <div className="card row small">
+        <span className="muted">Look up an earlier address:</span>
+        <input
+          type="number"
+          min={0}
+          max={Math.max(0, wallet.next_receive_index - 1)}
+          placeholder="index"
+          value={lookup}
+          onChange={(e) => setLookup(e.target.value)}
+          style={{ maxWidth: 120 }}
+          aria-label="Address index"
+        />
+        <button className="btn secondary" disabled={!/^\d+$/.test(lookup)} onClick={() => void show(lookup)}>
+          Show
+        </button>
+        <button className="btn secondary" onClick={() => void show(null)}>
+          Current address
+        </button>
       </div>
       <ErrorBox error={error} />
     </div>

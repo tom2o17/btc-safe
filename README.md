@@ -259,7 +259,10 @@ GET    /wallets                             the caller's wallets
 GET    /wallets/{id}                        summary: balance (incl. reserved), policy, owners, descriptors, tip
 PATCH  /wallets/{id}                        {ordering_mode: parallel|strict} (empty queue only)
 GET    /wallets/{id}/backup                 descriptor + BSMS + first addresses
-GET    /wallets/{id}/addresses?kind=receive&next=true
+GET    /wallets/{id}/addresses?kind=receive   the address to hand out: the latest if unused, else a new one
+                                            (never one that already received funds; reloads don't allocate)
+GET    /wallets/{id}/addresses?kind=receive&next=true   allocate a new one (proposer+)
+GET    /wallets/{id}/addresses?kind=receive&index=N     look up an allocated one; `used` says if it received funds
 POST   /wallets/{id}/addresses/{idx}/label  {label, kind?}
 GET    /wallets/{id}/utxos                  coins with reserved_by / labels
 GET    /wallets/{id}/history                chain txs (proposal / external / incoming) + finished proposals

@@ -42,3 +42,17 @@ export function warningText(w: unknown): string {
   const head = typeof o.kind === "string" ? o.kind.replace(/_/g, " ") : "Warning";
   return fields.length ? `${head[0].toUpperCase()}${head.slice(1)}: ${fields.join(", ")}.` : `${head[0].toUpperCase()}${head.slice(1)}.`;
 }
+
+/**
+ * Shown above a receive address that has already received funds (`used` from the API). Null
+ * for a fresh address. The default receive address is never a used one (as of the server's last
+ * sync); this is for an address looked up on purpose.
+ */
+export function addressReuseWarning(used: unknown, canAllocate: boolean): string | null {
+  if (used !== true) return null;
+  return (
+    "This address has already received funds. Paying it again links those payments together on chain, and once it is spent from, its public keys " +
+    "are on chain for anything still sent to it. " +
+    (canAllocate ? "Use a new address for a new payment." : "Ask a proposer or admin for a new address, or reload this page to get the next unused one.")
+  );
+}
