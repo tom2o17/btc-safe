@@ -154,9 +154,10 @@ pub fn aad_changeset(wallet: Uuid) -> String {
     format!("btc-safe/wallets.bdk_changeset/{wallet}")
 }
 
-/// Bound to the wallet, not the proposal id: the id is assigned by the insert itself.
-pub fn aad_psbt(wallet: Uuid) -> String {
-    format!("btc-safe/proposals.psbt/{wallet}")
+/// Bound to the wallet and the proposal id, so a sealed PSBT copied to another proposal, in this
+/// wallet or another, doesn't open. `insert_proposal` reserves the id before sealing.
+pub fn aad_psbt(wallet: Uuid, proposal: i64) -> String {
+    format!("btc-safe/proposals.psbt/{wallet}/{proposal}")
 }
 
 pub fn aad_ledger_keys(wallet: Uuid, owner: Uuid) -> String {
@@ -362,7 +363,7 @@ pub async fn seal_existing(pool: &PgPool, key: &DataKey) -> Result<Sealed> {
         let (id, wallet, psbt): (i64, Uuid, Vec<u8>) = (r.try_get("id")?, r.try_get("wallet_id")?, r.try_get("psbt")?);
         let res = sqlx::query("UPDATE proposals SET psbt = $2 WHERE id = $1 AND psbt = $3")
             .bind(id)
-            .bind(key.seal_bytes(&aad_psbt(wallet), &psbt)?)
+            .bind(key.seal_bytes(&aad_psbt(wallet, id), &psbt)?)
             .bind(&psbt)
             .execute(pool)
             .await?;
@@ -428,6 +429,9 @@ mod tests {
         assert!(key.open_text("owners.xpub/1", &format!("{TEXT_PREFIX}{}", B64.encode(raw))).is_err(), "tampered");
         assert!(key.open_text("owners.xpub/1", "tpubXYZ").is_err(), "plaintext is refused when a key is set");
         assert!(key.open_bytes("p", b"enc1:short").is_err());
+        let w = Uuid::from_u128(1);
+        let b = key.seal_bytes(&aad_psbt(w, 1), b"psbt\xff").unwrap();
+        assert!(key.open_bytes(&aad_psbt(w, 2), &b).is_err(), "PSBT moved to another proposal in the same wallet");
     }
 
     #[test]

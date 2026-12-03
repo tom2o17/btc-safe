@@ -433,14 +433,15 @@ const PROPOSAL_COLS: &str = "id, wallet_id, created_by, status, status_reason, p
      broadcast_txid, invalidated_by_txid, confirmed_height, created_at, updated_at";
 
 fn proposal_from_row(r: &PgRow) -> Result<ProposalRow> {
+    let id: i64 = r.try_get("id")?;
     let wallet_id: Uuid = r.try_get("wallet_id")?;
     Ok(ProposalRow {
-        id: r.try_get("id")?,
+        id,
         wallet_id,
         created_by: r.try_get("created_by")?,
         status: r.try_get("status")?,
         status_reason: r.try_get("status_reason")?,
-        psbt: seal::read_bytes(&seal::aad_psbt(wallet_id), r.try_get("psbt")?)?,
+        psbt: seal::read_bytes(&seal::aad_psbt(wallet_id, id), r.try_get("psbt")?)?,
         unsigned_tx: r.try_get("unsigned_tx")?,
         unsigned_txid: r.try_get("unsigned_txid")?,
         fee_sats: r.try_get("fee_sats")?,
@@ -518,14 +519,16 @@ fn is_exclusion_violation(e: &sqlx::Error) -> bool {
 /// replacement group.
 pub async fn insert_proposal(conn: &mut PgConnection, np: NewProposal<'_>) -> Result<i64> {
     let s = np.summary;
-    let r = sqlx::query(
-        "INSERT INTO proposals (wallet_id, created_by, status, psbt, unsigned_tx, unsigned_txid, fee_sats, fee_rate_sat_kwu, \
+    // Reserve the id first: the sealed PSBT's associated data names it.
+    let id: i64 = sqlx::query("SELECT nextval(pg_get_serial_sequence('proposals', 'id'))").fetch_one(&mut *conn).await?.try_get(0)?;
+    sqlx::query(
+        "INSERT INTO proposals (id, wallet_id, created_by, status, psbt, unsigned_tx, unsigned_txid, fee_sats, fee_rate_sat_kwu, \
          est_vsize, sent_sats, rbf, fee_override, replaces_proposal_id, predecessor_proposal_id) \
-         VALUES ($1,$2,'pending',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id",
+         VALUES ($14,$1,$2,'pending',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
     )
     .bind(np.wallet_id)
     .bind(np.created_by)
-    .bind(seal::write_bytes(&seal::aad_psbt(np.wallet_id), np.psbt.serialize())?)
+    .bind(seal::write_bytes(&seal::aad_psbt(np.wallet_id, id), np.psbt.serialize())?)
     .bind(serialize(&np.spec.unsigned_tx))
     .bind(s.unsigned_txid.to_string())
     .bind(s.fee.to_sat() as i64)
@@ -536,9 +539,9 @@ pub async fn insert_proposal(conn: &mut PgConnection, np: NewProposal<'_>) -> Re
     .bind(np.fee_override)
     .bind(np.replaces)
     .bind(np.predecessor)
-    .fetch_one(&mut *conn)
+    .bind(id)
+    .execute(&mut *conn)
     .await?;
-    let id: i64 = r.try_get("id")?;
     let group: i64 = match np.replaces {
         Some(rep) => sqlx::query("SELECT COALESCE(group_id, id) AS g FROM proposals WHERE id = $1")
             .bind(rep)
@@ -751,7 +754,7 @@ pub async fn update_psbt(conn: &mut PgConnection, id: i64, psbt: &Psbt) -> Resul
     let wallet: Uuid = sqlx::query("SELECT wallet_id FROM proposals WHERE id = $1").bind(id).fetch_optional(&mut *conn).await?.ok_or(StoreError::NotFound)?.try_get("wallet_id")?;
     sqlx::query("UPDATE proposals SET psbt = $2, updated_at = now() WHERE id = $1")
         .bind(id)
-        .bind(seal::write_bytes(&seal::aad_psbt(wallet), psbt.serialize())?)
+        .bind(seal::write_bytes(&seal::aad_psbt(wallet, id), psbt.serialize())?)
         .execute(&mut *conn)
         .await?;
     Ok(())

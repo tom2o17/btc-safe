@@ -267,6 +267,18 @@ async fn wrong_key_and_moved_ciphertext_fail() {
     assert_eq!(right.open_text(&seal::aad_descriptor(a, false), &raw).unwrap(), p.descriptor_string(Keychain::External).unwrap());
     assert!(wrong.open_text(&seal::aad_descriptor(a, false), &raw).is_err());
 
+    // A PSBT sealed for one proposal doesn't open as another proposal in the same wallet: a DB
+    // writer can't swap the transactions two proposals show.
+    let (s1, prev1) = spend(&p, &[0], 10_000, 501);
+    let (s2, prev2) = spend(&p, &[1], 20_000, 502);
+    let (pa, pb) = (insert(&mut c, a, &p, &s1, &prev1, None, None).await.unwrap(), insert(&mut c, a, &p, &s2, &prev2, None, None).await.unwrap());
+    let psbt_a: Vec<u8> = store::sqlx::query("SELECT psbt FROM proposals WHERE id = $1").bind(pa).fetch_one(&mut *c).await.unwrap().get(0);
+    assert!(right.open_bytes(&seal::aad_psbt(a, pa), &psbt_a).is_ok());
+    assert!(right.open_bytes(&seal::aad_psbt(a, pb), &psbt_a).is_err());
+    store::sqlx::query("UPDATE proposals SET psbt = $2 WHERE id = $1").bind(pb).bind(&psbt_a).execute(&mut *c).await.unwrap();
+    assert!(matches!(store::get_proposal(&mut c, pb).await, Err(StoreError::Sealed(_))));
+    assert!(store::get_proposal(&mut c, pa).await.is_ok());
+
     // Copy A's sealed descriptor into B: B no longer loads, rather than loading A's keys.
     store::sqlx::query("UPDATE wallets SET descriptor_ext = $2 WHERE id = $1").bind(b).bind(&raw).execute(&mut *c).await.unwrap();
     assert!(matches!(store::get_wallet(&mut c, b).await, Err(StoreError::Sealed(_))));
