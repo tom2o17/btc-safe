@@ -940,7 +940,12 @@ async fn fixed_viewer_cannot_allocate_addresses() {
     let Crew { t, mut proposer, mut viewer, w, .. } = crew().await;
     let r = t.go(&mut viewer, "GET", &format!("/wallets/{w}/addresses?kind=receive&next=true"), None).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
-    assert_eq!(t.go(&mut viewer, "GET", &format!("/wallets/{w}/addresses?kind=receive"), None).await.status, StatusCode::OK);
+    // The crew's latest address is funded, so a viewer's default view moves past it, once: an
+    // address that received funds is never the default, and reloading can't grow the gap.
+    let v1 = t.go(&mut viewer, "GET", &format!("/wallets/{w}/addresses?kind=receive"), None).await;
+    assert_eq!((v1.status, v1.body["index"].as_u64(), v1.body["used"].as_bool()), (StatusCode::OK, Some(3), Some(false)), "{}", v1.body);
+    let v2 = t.go(&mut viewer, "GET", &format!("/wallets/{w}/addresses?kind=receive"), None).await.body;
+    assert_eq!(v2["index"], v1.body["index"]);
     assert_eq!(t.go(&mut proposer, "GET", &format!("/wallets/{w}/addresses?kind=receive&next=true"), None).await.status, StatusCode::OK);
 }
 

@@ -206,6 +206,20 @@ impl SafeWallet {
         let _ = self.inner.reveal_addresses_to(to_bdk(keychain), index).count();
     }
 
+    /// Whether any transaction this wallet has seen (confirmed, unconfirmed or since replaced)
+    /// pays the address at `keychain/index`. Only as fresh as the last sync. An index BDK isn't
+    /// tracking yet also reads as used (bdk_chain's convention); callers ask about revealed ones.
+    pub fn is_used(&self, keychain: Keychain, index: u32) -> bool {
+        self.inner.spk_index().is_used(to_bdk(keychain), index)
+    }
+
+    /// Highest index on `keychain` that any seen transaction pays, including addresses past the
+    /// ones we allocated (lookahead): a restored wallet, or a cosigner's own software handing out
+    /// addresses from the same descriptor.
+    pub fn last_used_index(&self, keychain: Keychain) -> Option<u32> {
+        self.inner.spk_index().last_used_index(to_bdk(keychain))
+    }
+
     pub fn apply_update(&mut self, update: impl Into<Update>) -> Result<(), WalletError> {
         self.inner.apply_update(update).map_err(|e| WalletError::Update(e.to_string()))
     }

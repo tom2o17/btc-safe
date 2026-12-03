@@ -161,7 +161,8 @@ export type CreatedWallet = Wallet & {
 
 export type Backup = { name: string; network: string; descriptor: string; external: string; internal: string; bsms: string; first_addresses: string[] };
 
-export type AddressInfo = { keychain: string; index: number; path: string; address: string; witness_script: string; label: string | null; verify: string };
+/** `used`: something has paid to this address (as of the last sync). */
+export type AddressInfo = { keychain: string; index: number; path: string; address: string; witness_script: string; label: string | null; used?: boolean; verify: string };
 
 export type Utxo = {
   outpoint: string;

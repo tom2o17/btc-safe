@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { warningText } from "../lib/warnings.ts";
+import { addressReuseWarning, warningText } from "../lib/warnings.ts";
 
 // The JSON shapes are what serde emits for each Rust variant (tag = "kind", snake_case).
 test("fee warnings read as sentences", () => {
@@ -56,4 +56,11 @@ test("every Rust warning variant has a sentence", async () => {
     const s = warningText({ kind, owner: "A", path: "m/1'", fee_sats: 1, sent_sats: 1, bps: 1, reason: "r", proposals: [1] });
     assert.ok(!s.toLowerCase().startsWith(kind.replace(/_/g, " ")), `no sentence for ${kind}: ${s}`);
   }
+});
+
+test("receive address reuse warning: only for used addresses, with the next step for the role", () => {
+  assert.equal(addressReuseWarning(false, true), null);
+  assert.equal(addressReuseWarning(undefined, true), null, "older API without `used`: no warning");
+  assert.match(addressReuseWarning(true, true), /^This address has already received funds\..*Use a new address/);
+  assert.match(addressReuseWarning(true, false), /Ask a proposer or admin/);
 });
